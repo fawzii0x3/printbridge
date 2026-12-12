@@ -11,6 +11,8 @@ export class FakeSocket implements WebSocketLike {
   onerror: ((event: unknown) => void) | null = null;
   onmessage: ((event: unknown) => void) | null = null;
   sent: Array<Record<string, any>> = [];
+  /** A peer that never answers close(): no close event is delivered. */
+  silentClose = false;
   /** Called for every message the client sends. */
   onSend: ((message: Record<string, any>, socket: FakeSocket) => void) | null = null;
 
@@ -23,6 +25,10 @@ export class FakeSocket implements WebSocketLike {
   }
 
   close(): void {
+    if (this.silentClose) {
+      this.readyState = 2;
+      return;
+    }
     this.drop('closed by client');
   }
 

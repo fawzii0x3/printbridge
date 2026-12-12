@@ -36,6 +36,8 @@ export class Connection extends Emitter<ConnectionEvents> {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectCycle = false;
   private closedByUser = false;
+  /** Ends the current socket's life exactly once, however it ends. */
+  private finishSocket: ((reason?: string) => void) | null = null;
 
   constructor(options: PrintBridgeOptions = {}) {
     super();
@@ -91,7 +93,15 @@ export class Connection extends Emitter<ConnectionEvents> {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    this.ws?.close(1000, 'Client disconnected');
+    const ws = this.ws;
+    const finish = this.finishSocket;
+    try {
+      ws?.close(1000, 'Client disconnected');
+    } catch {
+      // Closing a socket that is already going away is not an error here.
+    }
+    // Do not depend on the peer completing the close handshake.
+    finish?.('Client disconnected');
   }
 
   isConnected(): boolean {
@@ -144,16 +154,54 @@ export class Connection extends Emitter<ConnectionEvents> {
       // Everything below is tied to this socket, so a late event from an old
       // socket can never disturb a newer connection.
       let opened = false;
+      let finished = false;
       let failure: PrintBridgeError | null = null;
 
-      const timer = setTimeout(() => {
-        if (!opened) {
-          failure = new PrintBridgeError(
-            'CONNECT_TIMEOUT',
-            `Timed out connecting to the PrintBridge agent at ${this.url}`
-          );
-          ws.close();
+      const finish = (reason?: string) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        ws.onopen = ws.onclose = ws.onerror = ws.onmessage = null;
+        if (this.ws === ws) {
+          this.ws = null;
+          this.finishSocket = null;
         }
+
+        if (!opened) {
+          reject(
+            failure ??
+              new PrintBridgeError(
+                'CONNECT_FAILED',
+                `Could not connect to the PrintBridge agent at ${this.url}. ` +
+                  "Check that it is running and that this page's origin is in its allowedOrigins."
+              )
+          );
+          this.afterFailedAttempt();
+          return;
+        }
+
+        this.emit('disconnected', reason || 'Connection closed');
+        if (!this.closedByUser && this.options.reconnect) {
+          this.reconnectCycle = true;
+          this.scheduleReconnect();
+        }
+      };
+      this.finishSocket = finish;
+
+      const timer = setTimeout(() => {
+        if (opened) return;
+        failure = new PrintBridgeError(
+          'CONNECT_TIMEOUT',
+          `Timed out connecting to the PrintBridge agent at ${this.url}`
+        );
+        try {
+          ws.close();
+        } catch {
+          // The attempt is abandoned either way.
+        }
+        // Some runtimes never fire "close" for a socket abandoned while it
+        // was still connecting.
+        finish();
       }, this.options.connectTimeout);
 
       ws.onopen = () => {
@@ -178,39 +226,14 @@ export class Connection extends Emitter<ConnectionEvents> {
       };
 
       ws.onerror = () => {
-        // A close event always follows; errors on an established connection
-        // are still worth surfacing.
+        // A close event normally follows; errors on an established
+        // connection are still worth surfacing.
         if (opened) {
           this.emit('error', new PrintBridgeError('CONNECTION_ERROR', 'WebSocket error'));
         }
       };
 
-      ws.onclose = (event: { reason?: string }) => {
-        clearTimeout(timer);
-        ws.onopen = ws.onclose = ws.onerror = ws.onmessage = null;
-        if (this.ws === ws) {
-          this.ws = null;
-        }
-
-        if (!opened) {
-          reject(
-            failure ??
-              new PrintBridgeError(
-                'CONNECT_FAILED',
-                `Could not connect to the PrintBridge agent at ${this.url}. ` +
-                  "Check that it is running and that this page's origin is in its allowedOrigins."
-              )
-          );
-          this.afterFailedAttempt();
-          return;
-        }
-
-        this.emit('disconnected', event?.reason || 'Connection closed');
-        if (!this.closedByUser && this.options.reconnect) {
-          this.reconnectCycle = true;
-          this.scheduleReconnect();
-        }
-      };
+      ws.onclose = (event: { reason?: string }) => finish(event?.reason);
     });
   }
 

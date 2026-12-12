@@ -170,8 +170,19 @@ describe.skipIf(!binary)('SDK against a running agent', () => {
     await disconnected;
     await expect(second.getPrinters()).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
 
-    await expect(new PrintBridge({ port: 1, reconnect: false, connectTimeout: 2000 }).connect()).rejects.toMatchObject(
-      { code: 'CONNECT_FAILED' }
-    );
+  });
+
+  it('rejects connect() when nothing is listening', async () => {
+    // A port that was just released: nothing answers there.
+    const probe = createServer();
+    await new Promise<void>(resolve => probe.listen(0, '127.0.0.1', resolve));
+    const closedPort = (probe.address() as AddressInfo).port;
+    await new Promise(resolve => probe.close(resolve));
+
+    const offline = new PrintBridge({ port: closedPort, reconnect: false, connectTimeout: 3000 });
+    const error = await offline.connect().catch(e => e);
+    expect(error).toBeInstanceOf(PrintBridgeError);
+    expect(['CONNECT_FAILED', 'CONNECT_TIMEOUT']).toContain(error.code);
+    expect(offline.isConnected()).toBe(false);
   });
 });

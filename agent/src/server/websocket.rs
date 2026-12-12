@@ -220,7 +220,15 @@ async fn handle_connection(
                         write.send(Message::Pong(data)).await?;
                     }
                     Some(Ok(Message::Pong(_))) | Some(Ok(Message::Frame(_))) => {}
-                    Some(Ok(Message::Close(_))) | None => {
+                    Some(Ok(Message::Close(_))) => {
+                        // Send the close reply tungstenite queued, so the
+                        // client sees a clean close instead of a reset.
+                        let _ = write.flush().await;
+                        let _ = write.close().await;
+                        log::info!("Connection {} closed", conn);
+                        break;
+                    }
+                    None => {
                         log::info!("Connection {} closed", conn);
                         break;
                     }

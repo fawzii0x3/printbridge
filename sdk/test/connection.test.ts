@@ -172,6 +172,31 @@ describe('Connection', () => {
     expect(connection.isConnected()).toBe(true);
   });
 
+  it('does not wait for the peer to finish closing', async () => {
+    const fake = fakeSocketClass();
+
+    // disconnect(): reported at once even if no close event ever arrives.
+    const connection = new Connection({ WebSocket: fake.Socket });
+    const reasons: string[] = [];
+    connection.on('disconnected', r => reasons.push(r));
+    const connecting = connection.connect();
+    fake.last.silentClose = true;
+    fake.last.open();
+    await connecting;
+    connection.disconnect();
+    expect(reasons).toEqual(['Client disconnected']);
+    expect(connection.isConnected()).toBe(false);
+    connection.disconnect();
+    expect(reasons).toHaveLength(1);
+
+    // Connect timeout: rejects even if the abandoned socket stays silent.
+    const slow = new Connection({ WebSocket: fake.Socket, connectTimeout: 300 });
+    const attempt = slow.connect();
+    fake.last.silentClose = true;
+    vi.advanceTimersByTime(300);
+    await expect(attempt).rejects.toMatchObject({ code: 'CONNECT_TIMEOUT' });
+  });
+
   it('throws NOT_CONNECTED when sending while offline and drops malformed frames', async () => {
     const fake = fakeSocketClass();
     const connection = new Connection({ WebSocket: fake.Socket });
