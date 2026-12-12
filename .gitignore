@@ -9,7 +9,6 @@ docs/
 # Rust
 agent/target/
 **/*.rs.bk
-Cargo.lock
 
 # Node.js
 node_modules/
@@ -51,3 +50,6 @@ logs/
 tmp/
 temp/
 *.tmp
+
+# Packed tarballs
+*.tgz

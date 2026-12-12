@@ -63,7 +63,7 @@ cd sdk
 npm install
 npm run build
 npm test
-npm run lint
+npm run typecheck
 ```
 
 ## Code Style
@@ -77,7 +77,7 @@ npm run lint
 
 ### TypeScript
 
-- Run `npm run lint` before committing
+- Run `npm run typecheck` before committing
 - Use TypeScript strict mode
 - Export types for public APIs
 - Write JSDoc comments for public methods

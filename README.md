@@ -1,289 +1,246 @@
 # PrintBridge
 
-**Open-source bulk printing for web applications.**
+**Silent, batch and raw printing for web applications.**
 
-PrintBridge enables web applications to print documents directly to local printers without browser dialogs, certificate management, or memory-bloating base64 transfers. Print 100 invoices with one click. Send shipping labels directly to thermal printers. Automate overnight print jobs.
+A web page cannot print without a dialog, pick a printer, or talk to a label printer. PrintBridge closes that gap with two parts:
 
----
-
-## Why PrintBridge?
-
-Web applications need to print documents programmatically - shipping labels, invoices, receipts, reports - but browsers have severe limitations:
-
-| Approach | Problems |
-|----------|----------|
-| **window.print()** | Shows dialog every time, no printer selection, no batch support, blocks UI |
-| **JSPM** | Base64 encoding bloats memory (100MB PDF = 133MB in browser), limited error feedback |
-| **QZ Tray** | Requires certificate management, firewall configuration, complex setup |
-
-**PrintBridge provides:**
-
-- **Batch printing** - Print hundreds of documents with a single API call
-- **Zero configuration** - Install the agent and go. No certificates, no firewall rules
-- **Memory efficient** - URL passthrough means the browser never loads document content
-- **Real status feedback** - Know exactly what printed, what failed, and why
-- **Raw printing** - Send ESC/POS, ZPL, EPL directly to receipt and label printers
-- **Configurable error handling** - Stop on error, continue anyway, or retry failed jobs
-- **Open source** - MIT licensed, no vendor lock-in
-
----
-
-## How It Works
+- the **agent**, a small tray application on the user's machine that owns the printers, and
+- the **SDK**, a dependency-free JavaScript library your web app uses to talk to the agent over a local WebSocket.
 
 ```
-┌─────────────────┐     WebSocket      ┌─────────────────┐
-│   Your Web App  │◀──────────────────▶│ PrintBridge     │───▶ Printer
-│   + JS SDK      │   localhost:9718   │ Agent           │
-└─────────────────┘                    └─────────────────┘
+┌─────────────────┐   WebSocket    ┌─────────────────┐
+│  Your web app   │◀──────────────▶│   PrintBridge   │───▶ Printer
+│  + JS SDK       │ 127.0.0.1:9718 │   agent         │
+└─────────────────┘                └─────────────────┘
 ```
 
-1. User installs the lightweight PrintBridge agent (runs in system tray)
-2. Your web app includes the JavaScript SDK (~8KB gzipped)
-3. SDK connects to agent via localhost WebSocket (port 9718)
-4. Send print jobs with document URLs - agent downloads and prints
-5. Receive real-time status updates
+Your app sends a document URL; the agent downloads and prints it. The browser never holds the document, so printing a hundred invoices costs the page nothing.
 
----
+> This repository is a reviewed and reworked fork of [CenterfireDigital/PrintBridge](https://github.com/CenterfireDigital/PrintBridge) (MIT). See [what changed](#what-changed-from-upstream) and the [changelog](CHANGELOG.md).
 
-## Quick Start
+## Quick start
 
-### 1. Install the Agent
+### 1. Run the agent
 
-**Windows:**
-```powershell
-# Download installer from GitHub Releases
-# https://github.com/mattpilott/PrintBridge/releases
+Build it from source (see [Development](#development)). No printer at hand, or just trying the SDK? Run the mock agent, which speaks the real protocol with fake printers:
+
+```bash
+cd agent
+cargo run --example mock_agent -- --allow-http
 ```
 
 ### 2. Add the SDK
 
 ```bash
-npm install printbridge
+npm install @fawzii0x3/printbridge
 ```
 
-Or via CDN:
+or from a CDN, which defines a global `PrintBridge` namespace:
+
 ```html
-<script src="https://unpkg.com/printbridge@latest/dist/printbridge.min.js"></script>
+<script src="https://unpkg.com/@fawzii0x3/printbridge"></script>
+<script>
+  const bridge = new PrintBridge.PrintBridge();
+</script>
 ```
 
-### 3. Print!
+### 3. Allow your web app's origin
+
+Out of the box the agent only accepts pages served from `localhost`. Add your app's origin to the agent's `config.json` (see [Configuration](#agent-configuration)):
+
+```json
+{ "security": { "allowedOrigins": ["https://app.example.com"] } }
+```
+
+### 4. Print
 
 ```javascript
-import { PrintBridge } from 'printbridge';
+import { PrintBridge } from '@fawzii0x3/printbridge';
 
 const bridge = new PrintBridge();
 await bridge.connect();
 
-// Print a single document
 const job = await bridge.print({
   url: 'https://api.example.com/invoices/12345.pdf',
-  headers: { 'Authorization': 'Bearer your-token' },
-  printer: 'HP LaserJet Pro'
+  headers: { Authorization: 'Bearer your-token' },
+  printer: 'HP LaserJet Pro', // omit for the default printer
+  options: { copies: 2, duplex: 'long' },
 });
 
-job.on('completed', () => console.log('Printed!'));
-job.on('failed', (err) => console.error('Failed:', err));
+job.on('status', status => console.log(status)); // downloading, printing, completed
+await job.wait(); // resolves when printed, rejects if it failed
 ```
 
-### Batch Printing
+## SDK guide
+
+### Batches
 
 ```javascript
-// Print 100 invoices with progress tracking
 const batch = await bridge.printBatch(
-  invoiceIds.map(id => ({
-    url: `https://api.example.com/invoices/${id}.pdf`,
-    headers: { 'Authorization': 'Bearer your-token' },
-    printer: 'HP LaserJet Pro'
-  })),
+  invoiceIds.map(id => ({ url: `https://api.example.com/invoices/${id}.pdf` })),
   {
-    onError: 'continue',  // Keep printing even if some fail
-    onProgress: ({ completed, failed, total }) => {
-      console.log(`Progress: ${completed}/${total}, Failed: ${failed}`);
-    }
+    onError: 'continue', // 'stop' (default) | 'continue' | 'retry'
+    maxRetries: 3, // for 'retry': extra attempts per document
+    retryDelay: 1000,
+    onProgress: ({ completed, failed, total }) => console.log(`${completed + failed}/${total}`),
   }
 );
 
-const results = await batch.wait();
-console.log(`Completed: ${results.completed}, Failed: ${results.failed}`);
+const result = await batch.wait();
+console.log(result.completed, result.failed, result.cancelled, result.jobs);
+
+await batch.cancel(); // the document on the printer finishes, the rest are cancelled
 ```
 
----
+`batch.wait()` resolves even when some documents failed, so check `result.failed`.
 
-## Features
-
-### URL Passthrough (Zero Browser Memory)
+### Files from the browser
 
 ```javascript
-// Browser just sends the URL - agent downloads directly
-// No base64 bloat, no memory spikes
-await bridge.print({
-  url: 'https://api.example.com/large-document.pdf',
-  headers: { 'Authorization': 'Bearer xxx' }
-});
+const file = document.querySelector('input[type=file]').files[0];
+const job = await bridge.print({ blob: file }, { onUploadProgress: p => console.log(p.received / p.total) });
 ```
 
-### Raw Printing (ESC/POS, ZPL, EPL)
+Blobs are sent in 64 KB chunks, so a large file does not block the connection.
+
+### Raw printing (ESC/POS, ZPL, EPL)
 
 ```javascript
-// Send raw commands to receipt/label printers
 await bridge.printRaw({
-  data: zplLabelCommands,
+  data: '^XA^FO50,50^ADN,36,20^FDHello^FS^XZ', // string or Uint8Array
   printer: 'Zebra ZT410',
-  contentType: 'application/x-zpl'
+  contentType: 'application/x-zpl',
 });
 ```
 
-### Printer Discovery
+A string is sent one byte per character. For text outside Latin-1 pass `encoding: 'utf8'` or a `Uint8Array`.
+
+### Printers and status
 
 ```javascript
-const printers = await bridge.getPrinters();
-printers.forEach(p => {
-  console.log(`${p.name} - ${p.status}`);
-  console.log(`  Color: ${p.capabilities.color}`);
-});
+const printers = await bridge.getPrinters(); // [{ name, status, isDefault, capabilities }]
+const status = await bridge.getStatus(); // { version, platform, printerCount, queueLength, uptime }
 ```
 
-### Error Handling Modes
+### Errors and connection handling
+
+Everything the SDK throws is a `PrintBridgeError` with a `code`:
+
+| Code | Meaning |
+|------|---------|
+| `CONNECT_FAILED`, `CONNECT_TIMEOUT` | The agent is not running, or it refused this page's origin or token |
+| `NOT_CONNECTED`, `DISCONNECTED`, `TIMEOUT` | No connection, connection lost mid-request, or no answer in `requestTimeout` |
+| `INVALID_ARGUMENT` | The SDK rejected the call before sending it |
+| `INVALID_REQUEST`, `PRINTER_NOT_FOUND`, `UPLOAD_FAILED`, `JOB_NOT_FOUND`, `BATCH_NOT_FOUND`, `NOT_CANCELLABLE` | The agent rejected the request |
+| `JOB_FAILED`, `JOB_CANCELLED` | From `job.wait()` |
 
 ```javascript
-const batch = await bridge.printBatch(documents, {
-  onError: 'stop',      // Stop on first error (default)
-  onError: 'continue',  // Skip failures, continue with rest
-  onError: 'retry',     // Retry failed jobs
-  maxRetries: 3
+const bridge = new PrintBridge({
+  host: '127.0.0.1', // default
+  port: 9718, // default
+  authToken: undefined, // must match the agent's security.authToken
+  reconnect: true, // reconnect after an established connection drops
+  reconnectInterval: 3000,
+  maxReconnectAttempts: 10, // 0 = keep trying
+  requestTimeout: 30000,
+  connectTimeout: 10000,
 });
+
+bridge.on('disconnected', reason => {});
+bridge.on('reconnecting', attempt => {});
+bridge.on('connected', () => {});
+bridge.on('error', error => {});
 ```
 
----
+When the connection drops, requests in flight and pending `wait()` calls reject with `DISCONNECTED`. Jobs the agent had already accepted keep printing.
 
-## Supported Platforms
+Node.js 22+ works out of the box. On older versions pass a WebSocket class: `new PrintBridge({ WebSocket: require('ws') })`.
 
-| Platform | Status |
-|----------|--------|
-| **Windows 10/11** | v1.0 (current focus) |
-| **macOS** | Planned (v1.1) |
-| **Linux** | Planned (v1.2) |
+## Agent configuration
 
-## Supported Document Types
+The agent reads `config.json` from the user's config directory (`%APPDATA%\PrintBridge` on Windows, `~/Library/Application Support/PrintBridge` on macOS, `~/.config/PrintBridge` on Linux) and creates it on first start.
 
-**Rendered Documents:**
-- PDF (via SumatraPDF)
-- Images (PNG, JPG, GIF, BMP, TIFF)
+```json
+{
+  "server": { "host": "127.0.0.1", "port": 9718 },
+  "security": {
+    "allowedOrigins": ["http://localhost:*", "https://app.example.com", "https://*.example.com"],
+    "authToken": null,
+    "httpsOnly": true,
+    "allowedUrlHosts": null,
+    "maxDownloadSize": 268435456,
+    "maxUploadSize": 134217728
+  },
+  "printing": { "defaultPrinter": null, "tempDirectory": null, "cleanupInterval": 3600, "maxCacheAge": 86400 },
+  "logging": { "level": "info" }
+}
+```
 
-**Raw Protocols:**
-- ESC/POS (receipt printers)
-- ZPL (Zebra label printers)
-- EPL (Eltron label printers)
+| Setting | What it does |
+|---------|--------------|
+| `allowedOrigins` | Web origins that may connect. Exact origins, one `*` for subdomains or a port, or `"*"` for any site (not recommended). |
+| `authToken` | If set, clients must pass it as `authToken`. Required to listen on anything but loopback. |
+| `httpsOnly` | Only download documents over HTTPS, redirects included. |
+| `allowedUrlHosts` | Restrict downloads to these hosts (`"api.example.com"`, `"*.example.com"`). `null` allows any host. |
 
----
+### Security model
 
-## Architecture
+The agent prints whatever an allowed web app asks it to and downloads the URLs that app names, so the origin allow-list is the security boundary:
 
-PrintBridge consists of two components:
+- only listed origins can connect; everything else gets HTTP 403 at the WebSocket handshake;
+- the agent listens on loopback only, and refuses to start on another interface without an `authToken`;
+- clients can only print `http(s)` URLs, never local files;
+- downloads and uploads are stored under generated names and deleted after printing;
+- a client can cancel only its own jobs and use only its own uploads.
 
-### Agent (Desktop Application)
-- Built with [Tauri](https://tauri.app/) (Rust + WebView)
-- Runs in system tray, minimal resource usage (~30MB)
-- Handles downloads, caching, print queue
-- Interfaces with OS print spooler
+A program on the same machine that is not a browser can connect without an `Origin` header. It could reach the print spooler directly anyway; set `authToken` if you want to shut that door too.
 
-### SDK (JavaScript Library)
-- Lightweight (~8KB gzipped)
-- TypeScript with full type definitions
-- Promise-based API with event emitters
-- Works in all modern browsers
+## Platform support
 
----
+| Platform | Engine | Status |
+|----------|--------|--------|
+| Windows 10/11 | SumatraPDF for PDF, `mspaint` for images, Win32 spooler for raw | Primary target. Built and unit-tested in CI. Bundle `SumatraPDF.exe` next to the agent or install it. |
+| macOS, Linux | CUPS (`lp`, `lpstat`) for PDF, images and raw | New in this fork, experimental. |
 
-## Comparison
-
-| Feature | PrintBridge | JSPM | QZ Tray |
-|---------|-------------|------|---------|
-| Setup complexity | Install & go | NPM + config | Certificates + ports |
-| Memory efficiency | URL passthrough | Base64 bloat | File-based |
-| Batch printing | Native | Manual loop | Supported |
-| Raw printing | ESC/POS, ZPL, EPL | Limited | Full |
-| Open source | MIT | Proprietary | Partial |
-| External ports | No | Yes | Yes |
-| Certificate management | No | No | Required |
-
----
+Rendered documents: PDF, PNG, JPEG, GIF, BMP, TIFF. Raw: ESC/POS, ZPL, EPL, or any byte stream.
 
 ## Development
 
-### Prerequisites
-
-- Rust 1.70+
-- Node.js 18+
-- Windows 10/11 with Visual Studio Build Tools
-
-### Building
+Prerequisites: Rust (stable), Node.js 22+. On Linux also `libgtk-3-dev libwebkit2gtk-4.0-dev libayatana-appindicator3-dev librsvg2-dev`.
 
 ```bash
-# Clone repository
-git clone https://github.com/mattpilott/PrintBridge.git
-cd PrintBridge
-
-# Build agent
+# Agent
 cd agent
+cargo test                      # unit tests + protocol tests against the real server
 cargo build --release
 
-# Build SDK
-cd ../sdk
+# SDK
+cd sdk
 npm install
+npm test
 npm run build
+
+# SDK against a real agent process
+cd agent && cargo build --example mock_agent
+cd ../sdk && PRINTBRIDGE_MOCK_AGENT=../agent/target/debug/examples/mock_agent npm test
 ```
 
-### Testing
+`examples/basic` is a small test page. Serve the repository root from localhost (`npx serve .`) and open `/examples/basic/`.
 
-```bash
-# Agent tests
-cd agent && cargo test
+The wire protocol is documented in [PROTOCOL.md](PROTOCOL.md).
 
-# SDK tests
-cd sdk && npm test
-```
+## What changed from upstream
 
----
+The upstream project had a working skeleton but did not work end to end. The headline fixes:
 
-## Roadmap
+- **Jobs and batches now report back.** The agent only ever sent one reply per request, so `job.on('completed')` never fired and `batch.wait()` never resolved. It now pushes status, progress and completion events.
+- **Blob printing, raw data printing and cancellation work.** They hung or always failed before.
+- **Security:** web pages could print local files via `file://` URLs, upload names could write outside the cache directory, any website could connect, and a nonexistent printer was accepted.
+- **SDK packaging:** `require()` and TypeScript types were broken; the package now ships ESM, CommonJS, a browser bundle and correct types.
+- **New:** macOS/Linux printing through CUPS, batch cancellation, request timeouts, typed errors, a mock agent, and end-to-end tests.
 
-### v1.0 (In Progress)
-- [ ] Core agent with WebSocket server
-- [ ] JavaScript SDK
-- [ ] PDF and image printing
-- [ ] Raw printing (ESC/POS, ZPL, EPL)
-- [ ] Batch printing with error handling
-- [ ] Windows support
-
-### v1.1
-- [ ] macOS support
-- [ ] Print spooler status monitoring
-- [ ] React hooks package
-
-### v1.2
-- [ ] Linux support
-- [ ] Plugin system
-
----
-
-## Contributing
-
-Contributions welcome! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
-
-- **Bug reports:** Open an issue with reproduction steps
-- **Feature requests:** Describe the use case
-- **Code:** Fork, branch, PR
-
----
+The full list is in the [changelog](CHANGELOG.md).
 
 ## License
 
-MIT License - see [LICENSE](LICENSE) for details.
-
----
-
-## Support
-
-- [GitHub Issues](https://github.com/mattpilott/PrintBridge/issues) - Bug reports and feature requests
-- [Discussions](https://github.com/mattpilott/PrintBridge/discussions) - Questions and community chat
+MIT, see [LICENSE](LICENSE). Original work © 2024 PrintBridge Contributors.

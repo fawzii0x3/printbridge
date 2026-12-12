@@ -5,6 +5,9 @@ on:
     tags:
       - 'v*'
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -22,7 +25,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
           cache-dependency-path: sdk/package-lock.json
 
@@ -72,11 +75,11 @@ jobs:
 
       - name: Run tests
         working-directory: agent
-        run: cargo test --lib --release --verbose
+        run: cargo test --locked --release
 
       - name: Build release
         working-directory: agent
-        run: cargo build --release --verbose
+        run: cargo build --locked --release
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
@@ -112,11 +115,11 @@ jobs:
 
       - name: Run tests
         working-directory: agent
-        run: cargo test --lib --release --verbose
+        run: cargo test --locked --release
 
       - name: Build release
         working-directory: agent
-        run: cargo build --release --verbose
+        run: cargo build --locked --release
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
@@ -157,11 +160,11 @@ jobs:
 
       - name: Run tests
         working-directory: agent
-        run: cargo test --lib --release --verbose
+        run: cargo test --locked --release
 
       - name: Build release
         working-directory: agent
-        run: cargo build --release --verbose
+        run: cargo build --locked --release
 
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v4
@@ -216,7 +219,7 @@ jobs:
           ls -la release/
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
           files: release/*
           draft: true

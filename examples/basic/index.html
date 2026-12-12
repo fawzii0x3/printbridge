@@ -232,7 +232,13 @@
     </div>
 
     <!-- Load SDK from CDN or local build -->
-    <script src="../../sdk/dist/printbridge.js"></script>
+    <!--
+        Serve this page from localhost (for example `npx serve .` in the
+        repository root, then open /examples/basic/). Opened straight from
+        disk its origin is "null", which the agent rejects by default.
+        Build the SDK first: cd sdk && npm install && npm run build
+    -->
+    <script src="../../sdk/dist/index.global.js"></script>
     <script>
         // Get PrintBridge from the global
         const { PrintBridge: PB } = PrintBridge;
@@ -318,17 +324,23 @@
                 const list = document.getElementById('printers-list');
                 const select = document.getElementById('printer');
 
-                // Update list
-                list.innerHTML = printers.map(p => `
-                    <div class="printer-item">
-                        <span class="printer-name">${p.name}${p.isDefault ? ' (Default)' : ''}</span>
-                        <span class="printer-status ${p.status}">${p.status}</span>
-                    </div>
-                `).join('');
+                // Built with DOM nodes, not innerHTML: printer names are
+                // text from outside this page and must not be parsed as HTML.
+                list.replaceChildren(...printers.map(p => {
+                    const item = document.createElement('div');
+                    item.className = 'printer-item';
+                    const name = document.createElement('span');
+                    name.className = 'printer-name';
+                    name.textContent = p.name + (p.isDefault ? ' (Default)' : '');
+                    const status = document.createElement('span');
+                    status.className = 'printer-status ' + p.status;
+                    status.textContent = p.status;
+                    item.append(name, status);
+                    return item;
+                }));
 
-                // Update select
-                select.innerHTML = '<option value="">Default Printer</option>' +
-                    printers.map(p => `<option value="${p.name}">${p.name}</option>`).join('');
+                select.replaceChildren(new Option('Default Printer', ''),
+                    ...printers.map(p => new Option(p.name, p.name)));
 
                 log('Found ' + printers.length + ' printers', 'success');
             } catch (error) {

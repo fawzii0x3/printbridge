@@ -6,24 +6,26 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # ==========================================================================
-  # SDK Tests (Node.js)
-  # ==========================================================================
-  sdk-test:
-    name: SDK Tests
+  sdk:
+    name: SDK
     runs-on: ubuntu-latest
-
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
           cache-dependency-path: sdk/package-lock.json
 
@@ -31,182 +33,89 @@ jobs:
         working-directory: sdk
         run: npm ci
 
-      - name: Build SDK
+      - name: Typecheck
         working-directory: sdk
-        run: npm run build
+        run: npm run typecheck
 
-      - name: Run tests
+      - name: Unit tests
         working-directory: sdk
         run: npm test
 
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: sdk-dist
-          path: sdk/dist/
+      - name: Build
+        working-directory: sdk
+        run: npm run build
 
-  # ==========================================================================
-  # Agent Build & Test (Rust) - Windows
-  # ==========================================================================
-  agent-windows:
-    name: Agent (Windows)
-    runs-on: windows-latest
+      - name: Check the published package shape
+        working-directory: sdk
+        run: npm run check:package
 
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: stable
-
-      - name: Cache Cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            agent/target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('agent/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
-
-      - name: Run tests
-        working-directory: agent
-        run: cargo test --lib --verbose
-
-      - name: Build release
-        working-directory: agent
-        run: cargo build --release --verbose
-
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: agent-windows
-          path: agent/target/release/printbridge-agent.exe
-          if-no-files-found: ignore
-
-  # ==========================================================================
-  # Agent Build & Test (Rust) - Linux (for CI validation)
-  # ==========================================================================
-  agent-linux:
-    name: Agent (Linux)
-    runs-on: ubuntu-22.04
-
+  agent:
+    name: Agent (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, macos-latest]
     steps:
       - uses: actions/checkout@v4
 
       - name: Install system dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.0-dev libayatana-appindicator3-dev librsvg2-dev
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable
+          components: clippy
 
-      - name: Cache Cargo
-        uses: actions/cache@v4
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            agent/target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('agent/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
-
-      - name: Run tests
-        working-directory: agent
-        run: cargo test --lib --verbose
-
-      - name: Build (check only)
-        working-directory: agent
-        run: cargo build --verbose
-
-  # ==========================================================================
-  # Agent Build & Test (Rust) - macOS
-  # ==========================================================================
-  agent-macos:
-    name: Agent (macOS)
-    runs-on: macos-latest
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: stable
-
-      - name: Cache Cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            agent/target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('agent/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
-
-      - name: Run tests
-        working-directory: agent
-        run: cargo test --lib --verbose
-
-      - name: Build (check only)
-        working-directory: agent
-        run: cargo build --verbose
-
-  # ==========================================================================
-  # Lint
-  # ==========================================================================
-  lint:
-    name: Lint
-    runs-on: ubuntu-22.04
-
-    steps:
-      - uses: actions/checkout@v4
-
-      # SDK Lint
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: 'npm'
-          cache-dependency-path: sdk/package-lock.json
-
-      - name: Install SDK dependencies
-        working-directory: sdk
-        run: npm ci
-
-      - name: Lint SDK
-        working-directory: sdk
-        run: npm run lint || true  # Don't fail on lint warnings for now
-
-      # Agent Lint
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.0-dev libayatana-appindicator3-dev librsvg2-dev
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: stable
-          components: clippy, rustfmt
-
-      - name: Check formatting
-        working-directory: agent
-        run: cargo fmt --check || true  # Don't fail for now
+          workspaces: agent
 
       - name: Clippy
         working-directory: agent
-        run: cargo clippy -- -D warnings || true  # Don't fail for now
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Tests
+        working-directory: agent
+        run: cargo test --locked
+
+      - name: Build
+        working-directory: agent
+        run: cargo build --locked
+
+  e2e:
+    name: SDK against the agent
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.0-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: agent
+
+      - name: Build the mock agent
+        working-directory: agent
+        run: cargo build --locked --example mock_agent
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: sdk/package-lock.json
+
+      - name: Run the SDK end-to-end tests
+        working-directory: sdk
+        env:
+          PRINTBRIDGE_MOCK_AGENT: ${{ github.workspace }}/agent/target/debug/examples/mock_agent
+        run: |
+          npm ci
+          npx vitest run test/e2e.test.ts
