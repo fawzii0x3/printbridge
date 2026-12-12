@@ -33,7 +33,10 @@ async fn main() -> anyhow::Result<()> {
                     .and_then(|p| p.parse().ok())
                     .ok_or_else(|| anyhow::anyhow!("--port needs a number"))?;
             }
-            "--allow-http" => settings.security.https_only = false,
+            "--allow-http" => {
+                settings.security.https_only = false;
+                settings.security.block_private_hosts = false;
+            }
             "--token" => settings.security.auth_token = args.next(),
             other => anyhow::bail!("Unknown argument: {}", other),
         }

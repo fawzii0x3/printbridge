@@ -34,6 +34,9 @@ fn check_url(settings: &Settings, url: &Url) -> Result<(), String> {
         other => return Err(format!("Unsupported URL scheme: {}", other)),
     }
     let host = url.host_str().ok_or("URL has no host")?;
+    if settings.is_internal_host(host) {
+        return Err(format!("Internal address is not allowed: {}", host));
+    }
     if !settings.is_url_host_allowed(host) {
         return Err(format!("Host is not in allowedUrlHosts: {}", host));
     }
@@ -303,6 +306,7 @@ mod tests {
     fn manager(dir: &Path, tweak: impl FnOnce(&mut Settings)) -> DownloadManager {
         let mut settings = Settings::default();
         settings.security.https_only = false;
+        settings.security.block_private_hosts = false;
         tweak(&mut settings);
         DownloadManager::new(dir.to_path_buf(), Arc::new(settings)).unwrap()
     }
@@ -325,6 +329,24 @@ mod tests {
         });
         let err = limited.download("http://127.0.0.1:1/a.pdf", None, None).await.unwrap_err();
         assert!(err.to_string().contains("allowedUrlHosts"));
+    }
+
+    #[tokio::test]
+    async fn internal_addresses_are_refused_by_default() {
+        let dir = tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.security.https_only = false;
+        let m = DownloadManager::new(dir.path().to_path_buf(), Arc::new(settings)).unwrap();
+        for url in [
+            "http://127.0.0.1:1/a.pdf",
+            "http://localhost/a.pdf",
+            "http://169.254.169.254/latest/meta-data",
+            "http://10.0.0.1/a.pdf",
+            "http://[::1]/a.pdf",
+        ] {
+            let err = m.download(url, None, None).await.unwrap_err();
+            assert!(err.to_string().contains("Internal address"), "{}: {}", url, err);
+        }
     }
 
     #[tokio::test]

@@ -168,6 +168,7 @@ The agent reads `config.json` from the user's config directory (`%APPDATA%\Print
     "authToken": null,
     "httpsOnly": true,
     "allowedUrlHosts": null,
+    "blockPrivateHosts": true,
     "maxDownloadSize": 268435456,
     "maxUploadSize": 134217728
   },
@@ -181,6 +182,7 @@ The agent reads `config.json` from the user's config directory (`%APPDATA%\Print
 | `allowedOrigins` | Web origins that may connect. Exact origins, one `*` for subdomains or a port, or `"*"` for any site (not recommended). |
 | `authToken` | If set, clients must pass it as `authToken`. Required to listen on anything but loopback. |
 | `httpsOnly` | Only download documents over HTTPS, redirects included. |
+| `blockPrivateHosts` | Refuse downloads from `localhost`, loopback, private, link-local (cloud metadata) and other internal addresses, including via redirects. Default `true`; set `false` only to print from an internal server. |
 | `allowedUrlHosts` | Restrict downloads to these hosts (`"api.example.com"`, `"*.example.com"`). `null` allows any host. |
 
 ### Security model

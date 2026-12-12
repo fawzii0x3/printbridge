@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.0.1 (unreleased)
+
+### Security
+
+- **SSRF protection:** the agent no longer downloads from loopback, private, link-local (e.g. `169.254.169.254`), CGNAT or unique-local addresses, `localhost`, `.local` and `.internal` names, also across redirects. Turn off with `security.blockPrivateHosts: false`.
+- Upgraded `reqwest` 0.11 to 0.12, which removes the vulnerable `rustls 0.21`, `rustls-webpki 0.101`, `h2 0.3` and `webpki-roots 0.25` from the build.
+- The settings window now has a strict Content-Security-Policy and no network access.
+- Added protocol-level security tests: SSRF, cross-connection upload access, hostile upload IDs and file names, size limits, malformed and oversized messages, batch validation.
+
+### Known
+
+- Two advisories remain in transitive Tauri 1 dependencies (`glib`, `rand 0.7`, Linux/GTK only, unsound-API notices); fixing them needs a Tauri 2 migration.
+
 ## 2.0.0
 
 First release of this fork of [CenterfireDigital/PrintBridge](https://github.com/CenterfireDigital/PrintBridge), after a full review of the agent and the SDK. The SDK is published as `@fawzii0x3/printbridge`.

@@ -54,6 +54,12 @@ pub struct SecuritySettings {
     /// Entries are exact hosts or `*.example.com` suffix patterns.
     #[serde(default)]
     pub allowed_url_hosts: Option<Vec<String>>,
+    /// Refuse downloads from loopback, private, link-local and other
+    /// internal addresses, so a web page cannot use the agent to reach
+    /// services on the user's network (SSRF). Hosts that are names are
+    /// checked for `localhost` only; use `allowedUrlHosts` for strict control.
+    #[serde(default = "default_true")]
+    pub block_private_hosts: bool,
     /// Largest document the agent will download, in bytes.
     #[serde(default = "default_max_download_size")]
     pub max_download_size: u64,
@@ -99,6 +105,7 @@ impl Default for SecuritySettings {
             auth_token: None,
             https_only: true,
             allowed_url_hosts: None,
+            block_private_hosts: true,
             max_download_size: default_max_download_size(),
             max_upload_size: default_max_upload_size(),
         }
@@ -277,6 +284,14 @@ impl Settings {
         }
     }
 
+    /// Whether a download host is an internal address that must not be fetched.
+    pub fn is_internal_host(&self, host: &str) -> bool {
+        if !self.security.block_private_hosts {
+            return false;
+        }
+        is_internal_host(host)
+    }
+
     /// Check if auth token matches
     pub fn check_auth(&self, token: Option<&str>) -> bool {
         match &self.security.auth_token {
@@ -355,6 +370,43 @@ fn origin_matches(pattern: &str, origin: &str) -> bool {
             }
         }
     }
+}
+
+/// True for `localhost` and for IP literals in loopback, private,
+/// link-local, unique-local, CGNAT, multicast or unspecified ranges.
+pub(crate) fn is_internal_host(host: &str) -> bool {
+    let host = host.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    let host = host.trim_end_matches('.');
+    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") || host.ends_with(".internal") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => is_internal_v4(ip),
+        Ok(std::net::IpAddr::V6(ip)) => {
+            if let Some(v4) = ip.to_ipv4_mapped() {
+                return is_internal_v4(v4);
+            }
+            let first = ip.segments()[0];
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                || (first & 0xfe00) == 0xfc00 // unique local
+                || (first & 0xffc0) == 0xfe80 // link local
+        }
+        Err(_) => false,
+    }
+}
+
+fn is_internal_v4(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || (o[0] == 100 && (64..128).contains(&o[1])) // CGNAT
+        || o[0] == 0
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -497,6 +549,22 @@ mod tests {
         assert!(!s.is_url_host_allowed("cdn.example.com"));
         assert!(!s.is_url_host_allowed("evilcdn.example.com"));
         assert!(!s.is_url_host_allowed("example.com"));
+    }
+
+    #[test]
+    fn internal_hosts_are_recognised() {
+        for h in ["localhost", "LOCALHOST.", "127.0.0.1", "10.1.2.3", "192.168.0.5", "172.16.0.1",
+                  "169.254.169.254", "100.64.0.1", "0.0.0.0", "[::1]", "::1", "fd00::1", "fe80::1",
+                  "::ffff:127.0.0.1", "printer.local", "db.internal", "app.localhost"] {
+            assert!(is_internal_host(h), "{} should be internal", h);
+        }
+        for h in ["example.com", "8.8.8.8", "172.32.0.1", "100.128.0.1", "2606:4700::1111"] {
+            assert!(!is_internal_host(h), "{} should be public", h);
+        }
+        let mut s = Settings::default();
+        assert!(s.is_internal_host("127.0.0.1"));
+        s.security.block_private_hosts = false;
+        assert!(!s.is_internal_host("127.0.0.1"));
     }
 
     #[test]

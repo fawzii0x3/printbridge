@@ -35,6 +35,7 @@ async fn agent_with(engine: MockPrintEngine, tweak: impl FnOnce(&mut Settings)) 
     let mut settings = Settings::default();
     settings.server.port = 0;
     settings.security.https_only = false;
+    settings.security.block_private_hosts = false;
     settings.printing.temp_directory = Some(cache.clone());
     tweak(&mut settings);
 
@@ -745,4 +746,139 @@ async fn accepted_batch_of_uploads_survives_a_disconnect() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("cache was not cleaned up");
+}
+
+// ---------------------------------------------------------------------------
+// Security
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn jobs_cannot_reach_internal_addresses_unless_allowed() {
+    let agent = agent_with(MockPrintEngine::new(), |s| s.security.block_private_hosts = true).await;
+    let base = http_server().await; // listens on 127.0.0.1
+    let mut c = Client::connect(&agent).await;
+
+    for url in [format!("{}/ok.pdf", base), "http://169.254.169.254/latest/meta-data".to_string()] {
+        let id = c.send(json!({"type": "print", "request": {"url": url}})).await;
+        c.expect("jobAccepted").await;
+        c.expect("jobStatus").await;
+        let failed = c.expect("jobFailed").await;
+        assert_eq!(failed["id"], id);
+        assert!(failed["error"].as_str().unwrap().contains("Internal address"), "{}", failed);
+    }
+    assert!(agent.engine.printed().is_empty());
+}
+
+#[tokio::test]
+async fn uploads_of_one_connection_cannot_be_printed_by_another() {
+    let agent = agent().await;
+    let mut victim = Client::connect(&agent).await;
+    let mut attacker = Client::connect(&agent).await;
+
+    victim.upload("private", "secret.pdf", PDF).await;
+    let id = attacker.send(json!({"type": "print", "request": {"uploadId": "private"}})).await;
+    attacker.expect_error(&id, "UPLOAD_FAILED").await;
+    assert!(agent.engine.printed().is_empty());
+
+    // The owner can still print it.
+    victim.send(json!({"type": "print", "request": {"uploadId": "private"}})).await;
+    victim.expect("jobAccepted").await;
+}
+
+#[tokio::test]
+async fn hostile_upload_ids_and_names_are_contained() {
+    let agent = agent().await;
+    let mut c = Client::connect(&agent).await;
+
+    for bad in ["../../etc/passwd", "a/b", "", "x y", &"a".repeat(65)] {
+        let id = c
+            .send(json!({"type": "uploadStart", "uploadId": bad, "filename": "a.pdf", "totalSize": 4}))
+            .await;
+        c.expect_error(&id, "UPLOAD_FAILED").await;
+    }
+
+    // A hostile file name is only ever used to guess the type.
+    c.upload("ok", "../../../../tmp/evil.pdf", PDF).await;
+    c.send(json!({"type": "print", "request": {"uploadId": "ok"}})).await;
+    c.expect("jobAccepted").await;
+    c.expect("jobStatus").await;
+    c.expect("jobCompleted").await;
+    let evil = std::path::Path::new("/tmp/evil.pdf");
+    assert!(!evil.exists());
+    assert_eq!(cache_files(&agent), 0);
+}
+
+#[tokio::test]
+async fn oversized_uploads_are_refused() {
+    let agent = agent_with(MockPrintEngine::new(), |s| s.security.max_upload_size = 16).await;
+    let mut c = Client::connect(&agent).await;
+    let id = c
+        .send(json!({"type": "uploadStart", "uploadId": "big", "filename": "a.pdf", "totalSize": 17}))
+        .await;
+    c.expect_error(&id, "UPLOAD_FAILED").await;
+    assert_eq!(cache_files(&agent), 0);
+}
+
+#[tokio::test]
+async fn garbage_input_never_crashes_the_connection() {
+    let agent = agent().await;
+    let mut c = Client::connect(&agent).await;
+
+    for junk in [
+        "not json at all",
+        "{}",
+        r#"{"type":"print","id":"j1"}"#,
+        r#"{"type":"print","id":"j2","request":{"url":"https://x.example/a.pdf","options":{"copies":-1}}}"#,
+        r#"{"type":"print","id":"j3","request":{"url":"file:///etc/passwd"}}"#,
+        r#"{"type":"print","id":"j4","request":{"url":"https://x.example/a.pdf","data":"AAAA"}}"#,
+        r#"{"type":"print","id":"j5","request":{"url":"https://x.example/a.pdf","options":{"paperSize":"A4 -o raw"}}}"#,
+    ] {
+        c.ws.send(Message::Text(junk.to_string())).await.unwrap();
+        c.expect("error").await;
+    }
+    let id = c.send(json!({"type": "ping"})).await;
+    assert_eq!(c.expect("pong").await["id"], id);
+    assert!(agent.engine.printed().is_empty());
+}
+
+#[tokio::test]
+async fn oversized_messages_close_the_connection() {
+    let agent = agent().await;
+    let mut c = Client::connect(&agent).await;
+    let huge = "A".repeat(17 * 1024 * 1024);
+    let _ = c
+        .ws
+        .send(Message::Text(json!({"type": "ping", "id": "x", "pad": huge}).to_string()))
+        .await;
+    // The agent drops the connection instead of buffering the message.
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match c.ws.next().await {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return true,
+                Some(Ok(_)) => continue,
+            }
+        }
+    })
+    .await;
+    assert_eq!(outcome, Ok(true));
+
+    // The server keeps serving others.
+    let mut other = Client::connect(&agent).await;
+    let id = other.send(json!({"type": "ping"})).await;
+    assert_eq!(other.expect("pong").await["id"], id);
+}
+
+#[tokio::test]
+async fn jobs_in_a_batch_are_validated_for_security_too() {
+    let agent = agent().await;
+    let mut c = Client::connect(&agent).await;
+    let id = c
+        .send(json!({"type": "printBatch", "request": {"id": "b1", "jobs": [
+            {"url": "https://ok.example/a.pdf"},
+            {"url": "file:///etc/passwd"}
+        ]}}))
+        .await;
+    let error = c.expect_error(&id, "INVALID_REQUEST").await;
+    assert!(error["message"].as_str().unwrap().contains("jobs[1]"));
+    assert!(agent.engine.printed().is_empty());
 }
