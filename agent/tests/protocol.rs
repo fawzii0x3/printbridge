@@ -653,3 +653,96 @@ async fn refuses_to_listen_publicly_without_a_token() {
     let server = WebSocketServer::new(settings, handler);
     assert!(server.bind().await.is_err());
 }
+
+#[tokio::test]
+async fn upload_type_comes_from_the_request_or_the_content() {
+    let agent = agent().await;
+    let mut c = Client::connect(&agent).await;
+
+    // No usable file name or blob type: the print request declares the type.
+    c.upload("typed", "upload", b"not sniffable as pdf").await;
+    c.send(json!({"type": "print", "request": {"uploadId": "typed", "contentType": "application/pdf"}})).await;
+    c.expect("jobAccepted").await;
+    c.expect("jobStatus").await;
+    assert_eq!(c.expect("jobCompleted").await["job"]["contentType"], "application/pdf");
+
+    // Nothing declared at all: the content is sniffed.
+    c.upload("sniffed", "upload", PDF).await;
+    c.send(json!({"type": "print", "request": {"uploadId": "sniffed"}})).await;
+    c.expect("jobAccepted").await;
+    c.expect("jobStatus").await;
+    assert_eq!(c.expect("jobCompleted").await["job"]["contentType"], "application/pdf");
+
+    // Unknown content with no declared type fails cleanly.
+    c.upload("mystery", "upload", b"?????").await;
+    c.send(json!({"type": "print", "request": {"uploadId": "mystery"}})).await;
+    c.expect("jobAccepted").await;
+    let failed = c.expect("jobFailed").await;
+    assert!(failed["error"].as_str().unwrap().contains("UNSUPPORTED_FORMAT"));
+
+    assert_eq!(agent.engine.printed().len(), 2);
+    assert_eq!(cache_files(&agent), 0);
+}
+
+#[tokio::test]
+async fn batch_of_many_uploaded_documents() {
+    let agent = agent().await;
+    let mut c = Client::connect(&agent).await;
+
+    let mut jobs = Vec::new();
+    for i in 0..12 {
+        let id = format!("doc{}", i);
+        c.upload(&id, "invoice.pdf", PDF).await;
+        jobs.push(json!({"uploadId": id}));
+    }
+    c.send(json!({"type": "printBatch", "request": {"id": "b", "jobs": jobs}})).await;
+    assert_eq!(c.expect("batchAccepted").await["total"], 12);
+    for _ in 0..12 {
+        c.expect("batchProgress").await;
+    }
+    assert_eq!(c.expect("batchCompleted").await["result"]["completed"], 12);
+    assert_eq!(agent.engine.printed().len(), 12);
+    assert_eq!(cache_files(&agent), 0);
+
+    // A batch naming an upload that does not exist is rejected as a whole,
+    // and the uploads it did claim are cleaned up.
+    c.upload("real", "invoice.pdf", PDF).await;
+    let id = c
+        .send(json!({"type": "printBatch", "request": {"id": "c", "jobs": [{"uploadId": "real"}, {"uploadId": "ghost"}]}}))
+        .await;
+    let error = c.expect_error(&id, "UPLOAD_FAILED").await;
+    assert!(error["message"].as_str().unwrap().contains("jobs[1]"));
+    assert_eq!(cache_files(&agent), 0);
+    assert_eq!(agent.engine.printed().len(), 12);
+}
+
+#[tokio::test]
+async fn accepted_batch_of_uploads_survives_a_disconnect() {
+    let agent = agent_with(MockPrintEngine::with_delay(Duration::from_millis(100)), |_| {}).await;
+    let mut c = Client::connect(&agent).await;
+
+    let mut jobs = Vec::new();
+    for i in 0..4 {
+        let id = format!("doc{}", i);
+        c.upload(&id, "invoice.pdf", PDF).await;
+        jobs.push(json!({"uploadId": id}));
+    }
+    c.send(json!({"type": "printBatch", "request": {"id": "b", "jobs": jobs}})).await;
+    c.expect("batchAccepted").await;
+    drop(c);
+
+    for _ in 0..100 {
+        if agent.engine.printed().len() == 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(agent.engine.printed().len(), 4, "every accepted document still prints");
+    for _ in 0..50 {
+        if cache_files(&agent) == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("cache was not cleaned up");
+}

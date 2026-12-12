@@ -48,7 +48,7 @@ First release of this fork of [CenterfireDigital/PrintBridge](https://github.com
 
 - macOS and Linux printing through CUPS (experimental).
 - `job.wait()`, `job.cancel()`, `batch.cancel()`, `batch.progress`, upload progress callbacks, `PrintBridgeError` with error codes, `requestTimeout`, `connectTimeout`, and a `WebSocket` option for Node.js.
-- Blobs inside batches (upstream silently dropped them).
+- Blobs inside batches (upstream silently dropped them). The document type of a blob can come from its file name, its MIME type, an explicit `contentType`, or its content.
 - `security.allowedUrlHosts`, `security.maxDownloadSize`, `security.maxUploadSize`; `logging.level` is now honoured.
 - A mock agent (`cargo run --example mock_agent`) and a mock print engine.
 - Protocol tests that run a real client against the real server, and SDK end-to-end tests against a running agent. CI runs them on Windows, Linux and macOS.

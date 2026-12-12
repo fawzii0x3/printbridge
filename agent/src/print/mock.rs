@@ -107,6 +107,16 @@ impl PrintEngine for MockPrintEngine {
     }
 
     fn print_document(&self, path: &Path, printer: &str, options: &PrintOptions) -> Result<()> {
+        // Like the real engines, pick the renderer from the file extension.
+        let renderable = super::detect_content_type(path)
+            .map(|c| !c.is_raw())
+            .unwrap_or(false);
+        if !renderable {
+            anyhow::bail!(
+                "Unsupported document type: {}",
+                super::get_extension(path).unwrap_or_default()
+            );
+        }
         let bytes = std::fs::read(path)?;
         self.record(printer, false, bytes, options.copies)
     }

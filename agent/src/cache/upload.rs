@@ -8,8 +8,11 @@ use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
-/// Uploads a single connection may have open at once.
+/// Uploads a single connection may have in progress at once.
 const MAX_UPLOADS_PER_CONNECTION: usize = 8;
+/// A connection may hold this many times `max_size` in uploads that have not
+/// been submitted for printing yet (the documents of a batch being built).
+const PENDING_BYTES_FACTOR: u64 = 8;
 
 /// Manages chunked file uploads from the SDK.
 ///
@@ -97,8 +100,13 @@ impl UploadManager {
         if uploads.contains_key(&key) {
             bail!("Upload ID already in use: {}", upload_id);
         }
-        if uploads.keys().filter(|(c, _)| *c == conn).count() >= MAX_UPLOADS_PER_CONNECTION {
+        let mine = || uploads.iter().filter(|((c, _), _)| *c == conn).map(|(_, s)| s);
+        if mine().filter(|s| s.received < s.total_size).count() >= MAX_UPLOADS_PER_CONNECTION {
             bail!("Too many uploads in progress");
+        }
+        let waiting: u64 = mine().map(|s| s.total_size).sum();
+        if waiting + total_size > self.max_size.saturating_mul(PENDING_BYTES_FACTOR) {
+            bail!("Too much uploaded data is waiting to be printed; print it first");
         }
 
         let file = File::create(&path)
@@ -360,8 +368,32 @@ mod tests {
             m.start_upload(1, &format!("u{}", i), "a.pdf", 4, None).await.unwrap();
         }
         assert!(m.start_upload(1, "extra", "a.pdf", 4, None).await.is_err());
+        // Another connection is not affected.
+        m.start_upload(2, "other", "a.pdf", 4, None).await.unwrap();
+
+        // A finished upload waiting to be printed frees its slot.
+        m.receive_chunk(1, "u0", 0, &b64(b"abcd")).await.unwrap();
+        m.start_upload(1, "extra", "a.pdf", 4, None).await.unwrap();
+
         assert_eq!(m.cleanup_stale(Duration::from_secs(60)).await, 0);
-        assert_eq!(m.cleanup_stale(Duration::ZERO).await, MAX_UPLOADS_PER_CONNECTION as u32);
+        assert_eq!(m.cleanup_stale(Duration::ZERO).await, MAX_UPLOADS_PER_CONNECTION as u32 + 2);
         assert_eq!(files_in(dir.path()), 0);
+    }
+
+    #[tokio::test]
+    async fn many_finished_uploads_can_wait_for_a_batch_up_to_a_byte_budget() {
+        let dir = tempdir().unwrap();
+        let m = UploadManager::new(dir.path().to_path_buf(), 10);
+        // Budget: 8 x 10 bytes. Twenty 4-byte documents fit.
+        for i in 0..20 {
+            let id = format!("u{}", i);
+            m.start_upload(1, &id, "a.pdf", 4, None).await.unwrap();
+            m.receive_chunk(1, &id, 0, &b64(b"abcd")).await.unwrap();
+        }
+        let err = m.start_upload(1, "over", "a.pdf", 4, None).await.unwrap_err();
+        assert!(err.to_string().contains("waiting to be printed"));
+        // Printing one makes room again.
+        m.finish_upload(1, "u0").await.unwrap();
+        m.start_upload(1, "over", "a.pdf", 4, None).await.unwrap();
     }
 }

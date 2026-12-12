@@ -56,6 +56,22 @@ struct Prepared {
     options: PrintOptions,
 }
 
+/// How a batch reacts to failures.
+struct BatchPlan {
+    on_error: BatchErrorMode,
+    attempts: u32,
+    retry_delay: Duration,
+}
+
+/// Document type from the first bytes of a cached file.
+async fn sniff_content_type(path: &Path) -> Option<ContentType> {
+    use tokio::io::AsyncReadExt;
+    let mut head = [0u8; 16];
+    let mut file = tokio::fs::File::open(path).await.ok()?;
+    let read = file.read(&mut head).await.ok()?;
+    ContentType::from_magic(&head[..read])
+}
+
 /// A request-level failure: error code and message for the client.
 type Rejection = (&'static str, String);
 
@@ -183,8 +199,9 @@ impl MessageHandler {
         }
     }
 
-    /// Release what a closed connection left behind. Jobs that were already
-    /// accepted keep printing; only unfinished uploads are discarded.
+    /// Release what a closed connection left behind. Jobs and batches that
+    /// were already accepted keep printing (they own their documents); only
+    /// uploads that were never submitted for printing are discarded.
     pub async fn connection_closed(&self, conn: u64) {
         self.inner.upload_manager.cancel_connection(conn).await;
     }
@@ -361,7 +378,10 @@ impl Inner {
                 .await
                 .map_err(|e| reject(error_codes::UPLOAD_FAILED, e.to_string()))?;
             content_type = content_type.or(upload.content_type);
-            Source::File(upload.path)
+            if content_type.is_none() {
+                content_type = sniff_content_type(&upload.path).await;
+            }
+            Source::File(self.with_matching_extension(upload.path, content_type).await)
         };
 
         Ok(Prepared {
@@ -603,6 +623,25 @@ impl Inner {
         Ok(true)
     }
 
+    /// Print engines pick the renderer from the file extension, so a cached
+    /// file is renamed to the extension of the type it was declared as.
+    async fn with_matching_extension(&self, path: PathBuf, content_type: Option<ContentType>) -> PathBuf {
+        let Some(content_type) = content_type else {
+            return path;
+        };
+        if detect_content_type(&path) == Some(content_type) {
+            return path;
+        }
+        let renamed = path.with_extension(content_type.extension());
+        match tokio::fs::rename(&path, &renamed).await {
+            Ok(()) => renamed,
+            Err(e) => {
+                log::warn!("Could not rename cached upload: {}", e);
+                path
+            }
+        }
+    }
+
     /// Delete an uploaded file once its job (and any retries) are over.
     async fn discard_source(&self, source: &Source) {
         if let Source::File(path) = source {
@@ -676,9 +715,9 @@ impl Inner {
         }
 
         let cancel = Arc::new(AtomicBool::new(false));
+        let key = (conn, batch_id.clone());
         {
             let mut batches = self.batches.lock().unwrap();
-            let key = (conn, batch_id.clone());
             if batches.contains_key(&key) {
                 drop(batches);
                 return fail(
@@ -686,7 +725,23 @@ impl Inner {
                     format!("Batch ID already in use: {}", batch_id),
                 );
             }
-            batches.insert(key, BatchEntry { cancel: cancel.clone() });
+            batches.insert(key.clone(), BatchEntry { cancel: cancel.clone() });
+        }
+
+        // Take ownership of every source now. From here on the batch no
+        // longer depends on the connection: its uploads survive a disconnect.
+        let mut prepared: Vec<Prepared> = Vec::with_capacity(total);
+        for (index, job) in request.jobs.into_iter().enumerate() {
+            match self.prepare(conn, job, false).await {
+                Ok(p) => prepared.push(p),
+                Err((code, message)) => {
+                    for p in &prepared {
+                        self.discard_source(&p.source).await;
+                    }
+                    self.batches.lock().unwrap().remove(&key);
+                    return fail(code, format!("jobs[{}]: {}", index, message));
+                }
+            }
         }
 
         let _ = out.send(AgentMessage::BatchAccepted {
@@ -695,12 +750,21 @@ impl Inner {
             total,
         });
 
+        let plan = BatchPlan {
+            on_error: request.on_error,
+            attempts: match request.on_error {
+                BatchErrorMode::Retry => 1 + request.max_retries.min(MAX_RETRIES),
+                _ => 1,
+            },
+            retry_delay: Duration::from_millis(request.retry_delay.min(MAX_RETRY_DELAY_MS)),
+        };
+
         let out = out.clone();
         tokio::spawn(async move {
             let result = self
-                .run_batch(conn, &id, &batch_id, request, &cancel, &out)
+                .run_batch(conn, &id, &batch_id, prepared, plan, &cancel, &out)
                 .await;
-            self.batches.lock().unwrap().remove(&(conn, batch_id));
+            self.batches.lock().unwrap().remove(&key);
             log::info!(
                 "Batch {} finished: {} completed, {} failed, {} cancelled of {}",
                 result.batch_id,
@@ -713,37 +777,30 @@ impl Inner {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_batch(
         &self,
         conn: u64,
         request_id: &str,
         batch_id: &str,
-        request: BatchRequest,
+        entries: Vec<Prepared>,
+        plan: BatchPlan,
         cancel: &Arc<AtomicBool>,
         out: &Outbound,
     ) -> BatchResult {
-        let total = request.jobs.len();
-        let attempts = match request.on_error {
-            BatchErrorMode::Retry => 1 + request.max_retries.min(MAX_RETRIES),
-            _ => 1,
-        };
-        let retry_delay = Duration::from_millis(request.retry_delay.min(MAX_RETRY_DELAY_MS));
-
+        let total = entries.len();
         let mut completed = 0usize;
         let mut failed = 0usize;
         let mut jobs: Vec<PrintJob> = Vec::with_capacity(total);
         let mut stopped = false;
 
-        for print_request in request.jobs {
-            let requested_printer = print_request.printer.clone().unwrap_or_default();
-            let options = print_request.options.clone();
-            let content_type = print_request.content_type;
+        for prepared in entries {
+            let requested_printer = prepared.printer.clone().unwrap_or_default();
+            let options = prepared.options.clone();
+            let content_type = prepared.content_type;
 
             if stopped || cancel.load(Ordering::SeqCst) {
-                // Consume the entry's upload, if any, so its file is removed.
-                if let Ok(prepared) = self.prepare(conn, print_request, false).await {
-                    self.discard_source(&prepared.source).await;
-                }
+                self.discard_source(&prepared.source).await;
                 let mut job = PrintJob::new(&requested_printer, content_type, options);
                 job.set_status(JobStatus::Cancelled);
                 jobs.push(job);
@@ -751,7 +808,7 @@ impl Inner {
             }
 
             let job = self
-                .run_batch_job(conn, print_request, cancel, attempts, retry_delay)
+                .run_batch_job(conn, prepared, cancel, &plan)
                 .await
                 .unwrap_or_else(|(_, message)| {
                     let mut job = PrintJob::new(&requested_printer, content_type, options);
@@ -763,7 +820,7 @@ impl Inner {
                 JobStatus::Completed => completed += 1,
                 JobStatus::Failed => {
                     failed += 1;
-                    stopped = request.on_error == BatchErrorMode::Stop;
+                    stopped = plan.on_error == BatchErrorMode::Stop;
                 }
                 _ => {}
             }
@@ -795,16 +852,16 @@ impl Inner {
         }
     }
 
-    /// Run one batch entry, retrying a failed print up to `attempts` times.
+    /// Run one batch entry, retrying a failed print up to `plan.attempts` times.
     async fn run_batch_job(
         &self,
         conn: u64,
-        request: PrintRequest,
+        prepared: Prepared,
         batch_cancel: &Arc<AtomicBool>,
-        attempts: u32,
-        retry_delay: Duration,
+        plan: &BatchPlan,
     ) -> Result<PrintJob, Rejection> {
-        let prepared = self.prepare(conn, request, false).await?;
+        let attempts = plan.attempts;
+        let retry_delay = plan.retry_delay;
         let printer = match self.resolve_printer(prepared.printer.as_deref()).await {
             Ok(p) => p,
             Err(e) => {
