@@ -11,6 +11,88 @@ use windows::{
     Win32::Foundation::*,
 };
 
+/// Build the single `-print-settings` value SumatraPDF expects.
+///
+/// Every setting goes into one comma-separated list: SumatraPDF only honours
+/// the last `-print-settings` argument, so passing it twice dropped options.
+pub(crate) fn sumatra_print_settings(options: &PrintOptions) -> String {
+    let mut settings: Vec<String> = Vec::new();
+    settings.push(
+        match options.scaling {
+            ScalingMode::None => "noscale",
+            ScalingMode::Fit => "fit",
+            ScalingMode::Shrink => "shrink",
+        }
+        .to_string(),
+    );
+    settings.push(
+        match options.color_mode {
+            ColorMode::Color => "color",
+            ColorMode::Monochrome | ColorMode::Grayscale => "monochrome",
+        }
+        .to_string(),
+    );
+    match options.duplex {
+        DuplexMode::None => {}
+        DuplexMode::Long => settings.push("duplexlong".to_string()),
+        DuplexMode::Short => settings.push("duplexshort".to_string()),
+    }
+    match options.orientation {
+        Some(Orientation::Portrait) => settings.push("portrait".to_string()),
+        Some(Orientation::Landscape) => settings.push("landscape".to_string()),
+        None => {}
+    }
+    if let Some(paper) = &options.paper_size {
+        settings.push(format!("paper={}", paper));
+    }
+    if options.copies > 1 {
+        settings.push(format!("{}x", options.copies));
+    }
+    settings.join(",")
+}
+
+/// Map `Win32_Printer.PrinterStatus` to our status.
+/// 1 Other, 2 Unknown, 3 Idle, 4 Printing, 5 Warming up, 6 Stopped, 7 Offline.
+pub(crate) fn map_wmi_printer_status(code: u32) -> PrinterStatus {
+    match code {
+        4 | 5 => PrinterStatus::Busy,
+        6 => PrinterStatus::Error,
+        7 => PrinterStatus::Offline,
+        _ => PrinterStatus::Ready,
+    }
+}
+
+/// Parse one data line of `wmic printer get name,default,printerstatus /format:csv`.
+/// Columns are `Node,Default,Name,PrinterStatus`; a printer name may itself
+/// contain commas.
+pub(crate) fn parse_wmic_line(line: &str) -> Option<(String, bool, u32)> {
+    let parts: Vec<&str> = line.trim().split(',').collect();
+    if parts.len() < 4 {
+        return None;
+    }
+    let is_default = parts[1].trim().eq_ignore_ascii_case("true");
+    let name = parts[2..parts.len() - 1].join(",").trim().to_string();
+    let status = parts[parts.len() - 1].trim().parse().ok()?;
+    if name.is_empty() {
+        return None;
+    }
+    Some((name, is_default, status))
+}
+
+/// Keep helper processes from flashing a console window.
+fn hide_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
 /// Windows print engine implementation
 pub struct WindowsPrintEngine {
     sumatra_path: Option<std::path::PathBuf>,
@@ -53,7 +135,10 @@ impl WindowsPrintEngine {
         }
 
         // Check PATH
-        if let Ok(output) = Command::new("where").arg("SumatraPDF.exe").output() {
+        let mut where_cmd = Command::new("where");
+        where_cmd.arg("SumatraPDF.exe");
+        hide_window(&mut where_cmd);
+        if let Ok(output) = where_cmd.output() {
             if output.status.success() {
                 if let Ok(path) = String::from_utf8(output.stdout) {
                     let path = path.lines().next().unwrap_or("").trim();
@@ -72,18 +157,7 @@ impl WindowsPrintEngine {
         let sumatra = self.sumatra_path.as_ref()
             .ok_or_else(|| anyhow::anyhow!("SumatraPDF not found. Please install SumatraPDF or bundle it with the application."))?;
 
-        let scale_setting = match options.scaling {
-            ScalingMode::None => "noscale",
-            ScalingMode::Fit => "fit",
-            ScalingMode::Shrink => "shrink",
-        };
-
-        let color_setting = match options.color_mode {
-            ColorMode::Color => "color",
-            ColorMode::Monochrome | ColorMode::Grayscale => "monochrome",
-        };
-
-        let print_settings = format!("{},{}", scale_setting, color_setting);
+        let print_settings = sumatra_print_settings(options);
 
         let mut cmd = Command::new(sumatra);
         cmd.args([
@@ -95,28 +169,20 @@ impl WindowsPrintEngine {
             "-exit-when-done",
         ]);
 
-        // Add copies if more than 1
-        if options.copies > 1 {
-            cmd.arg("-print-settings");
-            cmd.arg(format!("{},{}x", print_settings, options.copies));
-        }
-
         cmd.arg(path.to_string_lossy().as_ref());
 
-        // Hide the console window on Windows
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
+        hide_window(&mut cmd);
 
         let output = cmd.output()
             .context("Failed to execute SumatraPDF")?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            anyhow::bail!("SumatraPDF failed: {}", stderr);
+            anyhow::bail!(
+                "SumatraPDF failed ({}): {}",
+                output.status,
+                stderr.trim()
+            );
         }
 
         Ok(())
@@ -132,12 +198,7 @@ impl WindowsPrintEngine {
             printer,
         ]);
 
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
+        hide_window(&mut cmd);
 
         let output = cmd.output()
             .context("Failed to execute mspaint for image printing")?;
@@ -155,91 +216,77 @@ impl PrintEngine for WindowsPrintEngine {
     fn get_printers(&self) -> Result<Vec<PrinterInfo>> {
         let mut printers = Vec::new();
 
-        // Use wmic to get printer list (more reliable than direct API for listing)
-        let output = Command::new("wmic")
-            .args(["printer", "get", "name,default,printerstatus", "/format:csv"])
-            .output()
-            .context("Failed to execute wmic")?;
+        // wmic is quick but no longer ships with current Windows 11 builds,
+        // so a missing or failing wmic falls through to PowerShell.
+        let mut wmic = Command::new("wmic");
+        wmic.args(["printer", "get", "name,default,printerstatus", "/format:csv"]);
+        hide_window(&mut wmic);
 
-        if !output.status.success() {
-            anyhow::bail!("wmic command failed");
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-
-        for line in stdout.lines().skip(1) {
-            // Skip header
-            let parts: Vec<&str> = line.split(',').collect();
-            if parts.len() >= 4 {
-                // Format: Node,Default,Name,PrinterStatus
-                let is_default = parts[1].trim().eq_ignore_ascii_case("true");
-                let name = parts[2].trim().to_string();
-                let status_code: u32 = parts[3].trim().parse().unwrap_or(0);
-
-                if name.is_empty() {
-                    continue;
-                }
-
-                let status = match status_code {
-                    0 => PrinterStatus::Ready, // Idle
-                    1 => PrinterStatus::Busy,  // Paused
-                    2 => PrinterStatus::Error, // Error
-                    3 => PrinterStatus::Busy,  // Pending Deletion
-                    4 => PrinterStatus::Error, // Paper Jam
-                    5 => PrinterStatus::Error, // Paper Out
-                    6 => PrinterStatus::Busy,  // Manual Feed
-                    7 => PrinterStatus::Error, // Paper Problem
-                    _ => PrinterStatus::Ready,
-                };
-
-                printers.push(PrinterInfo {
-                    name,
-                    status,
-                    is_default,
-                    capabilities: PrinterCapabilities::default(),
-                });
-            }
-        }
-
-        // If wmic fails or returns nothing, try PowerShell
-        if printers.is_empty() {
-            let output = Command::new("powershell")
-                .args([
-                    "-Command",
-                    "Get-Printer | Select-Object Name, PrinterStatus, Type | ConvertTo-Json"
-                ])
-                .output();
-
-            if let Ok(output) = output {
-                if output.status.success() {
-                    let stdout = String::from_utf8_lossy(&output.stdout);
-                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(&stdout) {
-                        let items = match &json {
-                            serde_json::Value::Array(arr) => arr.clone(),
-                            obj => vec![obj.clone()],
-                        };
-
-                        for item in items {
-                            if let Some(name) = item.get("Name").and_then(|v| v.as_str()) {
-                                printers.push(PrinterInfo {
-                                    name: name.to_string(),
-                                    status: PrinterStatus::Ready,
-                                    is_default: false,
-                                    capabilities: PrinterCapabilities::default(),
-                                });
-                            }
-                        }
+        if let Ok(output) = wmic.output() {
+            if output.status.success() {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                for line in stdout.lines() {
+                    if let Some((name, is_default, status_code)) = parse_wmic_line(line) {
+                        printers.push(PrinterInfo {
+                            name,
+                            status: map_wmi_printer_status(status_code),
+                            is_default,
+                            capabilities: PrinterCapabilities::default(),
+                        });
                     }
                 }
             }
         }
 
-        Ok(printers)
-    }
+        if printers.is_empty() {
+            let mut powershell = Command::new("powershell");
+            powershell.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Get-CimInstance Win32_Printer | Select-Object Name, Default, PrinterStatus | ConvertTo-Json -Compress",
+            ]);
+            hide_window(&mut powershell);
 
-    fn get_default_printer(&self) -> Result<Option<String>> {
-        let printers = self.get_printers()?;
-        Ok(printers.into_iter().find(|p| p.is_default).map(|p| p.name))
+            let output = powershell
+                .output()
+                .context("Failed to list printers (neither wmic nor PowerShell is available)")?;
+            if !output.status.success() {
+                anyhow::bail!(
+                    "Failed to list printers: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                );
+            }
+
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let json: serde_json::Value =
+                serde_json::from_str(stdout.trim()).unwrap_or(serde_json::Value::Null);
+            let items = match json {
+                serde_json::Value::Array(arr) => arr,
+                serde_json::Value::Null => Vec::new(),
+                obj => vec![obj],
+            };
+
+            for item in items {
+                if let Some(name) = item.get("Name").and_then(|v| v.as_str()) {
+                    let status_code = item
+                        .get("PrinterStatus")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0) as u32;
+                    printers.push(PrinterInfo {
+                        name: name.to_string(),
+                        status: map_wmi_printer_status(status_code),
+                        is_default: item
+                            .get("Default")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                        capabilities: PrinterCapabilities::default(),
+                    });
+                }
+            }
+        }
+
+        Ok(printers)
     }
 
     fn print_document(&self, path: &Path, printer: &str, options: &PrintOptions) -> Result<()> {
@@ -309,19 +356,33 @@ impl PrintEngine for WindowsPrintEngine {
                 anyhow::bail!("Failed to start print page");
             }
 
-            // Write data
-            let mut bytes_written: u32 = 0;
-            if !WritePrinter(
-                printer_handle,
-                data.as_ptr() as *const _,
-                data.len() as u32,
-                &mut bytes_written,
-            ).as_bool() {
-                let _ = EndPagePrinter(printer_handle);
-                let _ = EndDocPrinter(printer_handle);
-                let _ = ClosePrinter(printer_handle);
-                anyhow::bail!("Failed to write to printer");
+            // Write data. WritePrinter takes a u32 length and may accept
+            // less than it was given, so send in bounded pieces until done.
+            const CHUNK: usize = 1024 * 1024;
+            let mut total_written: usize = 0;
+            while total_written < data.len() {
+                let end = usize::min(total_written + CHUNK, data.len());
+                let piece = &data[total_written..end];
+                let mut bytes_written: u32 = 0;
+                let ok = WritePrinter(
+                    printer_handle,
+                    piece.as_ptr() as *const _,
+                    piece.len() as u32,
+                    &mut bytes_written,
+                ).as_bool();
+                if !ok || bytes_written == 0 {
+                    let _ = EndPagePrinter(printer_handle);
+                    let _ = EndDocPrinter(printer_handle);
+                    let _ = ClosePrinter(printer_handle);
+                    anyhow::bail!(
+                        "Failed to write to printer ({} of {} bytes sent)",
+                        total_written,
+                        data.len()
+                    );
+                }
+                total_written += bytes_written as usize;
             }
+            let bytes_written = total_written;
 
             // End page and document
             let _ = EndPagePrinter(printer_handle);
@@ -338,9 +399,48 @@ impl PrintEngine for WindowsPrintEngine {
             anyhow::bail!("Raw printing not yet supported on this platform")
         }
     }
+}
 
-    fn printer_exists(&self, name: &str) -> Result<bool> {
-        let printers = self.get_printers()?;
-        Ok(printers.iter().any(|p| p.name.eq_ignore_ascii_case(name)))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn print_settings_are_one_list() {
+        let options = PrintOptions {
+            scaling: ScalingMode::Fit,
+            color_mode: ColorMode::Grayscale,
+            copies: 3,
+            paper_size: Some("A4".into()),
+            orientation: Some(Orientation::Landscape),
+            duplex: DuplexMode::Short,
+        };
+        assert_eq!(
+            sumatra_print_settings(&options),
+            "fit,monochrome,duplexshort,landscape,paper=A4,3x"
+        );
+        assert_eq!(sumatra_print_settings(&PrintOptions::default()), "shrink,color");
+    }
+
+    #[test]
+    fn wmi_status_codes() {
+        assert_eq!(map_wmi_printer_status(3), PrinterStatus::Ready);
+        assert_eq!(map_wmi_printer_status(4), PrinterStatus::Busy);
+        assert_eq!(map_wmi_printer_status(6), PrinterStatus::Error);
+        assert_eq!(map_wmi_printer_status(7), PrinterStatus::Offline);
+    }
+
+    #[test]
+    fn wmic_lines() {
+        assert_eq!(parse_wmic_line("Node,Default,Name,PrinterStatus"), None);
+        assert_eq!(
+            parse_wmic_line("PC1,TRUE,HP LaserJet Pro,3\r"),
+            Some(("HP LaserJet Pro".to_string(), true, 3))
+        );
+        assert_eq!(
+            parse_wmic_line("PC1,FALSE,Label, Shipping (ZPL),7"),
+            Some(("Label, Shipping (ZPL)".to_string(), false, 7))
+        );
+        assert_eq!(parse_wmic_line(""), None);
     }
 }

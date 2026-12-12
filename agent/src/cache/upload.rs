@@ -1,170 +1,367 @@
-use anyhow::{Result, Context};
+use crate::models::ContentType;
+use anyhow::{bail, Context, Result};
+use base64::Engine;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
-use base64::Engine;
 
-/// Manages chunked file uploads from the SDK
+/// Uploads a single connection may have open at once.
+const MAX_UPLOADS_PER_CONNECTION: usize = 8;
+
+/// Manages chunked file uploads from the SDK.
+///
+/// Uploads are scoped to the connection that started them: another client can
+/// neither append to nor print somebody else's upload. Files are stored under
+/// a server-generated name, so nothing the client sends ends up in a path.
 pub struct UploadManager {
     cache_dir: PathBuf,
-    uploads: Arc<Mutex<HashMap<String, UploadState>>>,
+    max_size: u64,
+    uploads: Mutex<HashMap<(u64, String), UploadState>>,
 }
 
 struct UploadState {
     file: File,
     path: PathBuf,
-    filename: String,
+    content_type: Option<ContentType>,
     total_size: u64,
     received: u64,
-    chunks_received: Vec<bool>,
+    next_chunk: u32,
+    started: Instant,
+}
+
+/// A fully received upload, ready to print.
+#[derive(Debug)]
+pub struct FinishedUpload {
+    pub path: PathBuf,
+    pub content_type: Option<ContentType>,
+}
+
+fn valid_upload_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 impl UploadManager {
-    pub fn new(cache_dir: PathBuf) -> Self {
+    pub fn new(cache_dir: PathBuf, max_size: u64) -> Self {
         Self {
             cache_dir,
-            uploads: Arc::new(Mutex::new(HashMap::new())),
+            max_size,
+            uploads: Mutex::new(HashMap::new()),
         }
     }
 
     /// Start a new upload
     pub async fn start_upload(
         &self,
+        conn: u64,
         upload_id: &str,
         filename: &str,
         total_size: u64,
+        content_type: Option<ContentType>,
     ) -> Result<()> {
-        // Generate unique path
-        let unique_name = format!(
-            "{}_{}_{}",
-            chrono::Utc::now().timestamp_millis(),
-            upload_id,
-            filename
-        );
-        let path = self.cache_dir.join(&unique_name);
+        if !valid_upload_id(upload_id) {
+            bail!("Invalid upload ID");
+        }
+        if total_size == 0 {
+            bail!("Upload is empty");
+        }
+        if total_size > self.max_size {
+            bail!(
+                "Upload of {} bytes exceeds the {} byte limit",
+                total_size,
+                self.max_size
+            );
+        }
 
-        // Create file
-        let file = File::create(&path).await
-            .context("Failed to create upload file")?;
-
-        // Calculate expected chunks (64KB each)
-        let chunk_size = 64 * 1024u64;
-        let num_chunks = ((total_size + chunk_size - 1) / chunk_size) as usize;
-
-        let state = UploadState {
-            file,
-            path,
-            filename: filename.to_string(),
-            total_size,
-            received: 0,
-            chunks_received: vec![false; num_chunks],
-        };
+        // Only the extension of the client's file name is used, and only when
+        // it maps to a known document type.
+        let content_type = content_type.or_else(|| {
+            Path::new(filename)
+                .extension()
+                .and_then(|e| e.to_str())
+                .and_then(ContentType::from_extension)
+        });
+        let extension = content_type.map(|c| c.extension()).unwrap_or("upload");
+        let path = self
+            .cache_dir
+            .join(format!("up_{}.{}", uuid::Uuid::new_v4().as_simple(), extension));
 
         let mut uploads = self.uploads.lock().await;
-        uploads.insert(upload_id.to_string(), state);
+        let key = (conn, upload_id.to_string());
+        if uploads.contains_key(&key) {
+            bail!("Upload ID already in use: {}", upload_id);
+        }
+        if uploads.keys().filter(|(c, _)| *c == conn).count() >= MAX_UPLOADS_PER_CONNECTION {
+            bail!("Too many uploads in progress");
+        }
 
-        log::info!("Started upload {} for file {} ({} bytes, {} chunks)",
-            upload_id, filename, total_size, num_chunks);
+        let file = File::create(&path)
+            .await
+            .context("Failed to create upload file")?;
 
+        uploads.insert(
+            key,
+            UploadState {
+                file,
+                path,
+                content_type,
+                total_size,
+                received: 0,
+                next_chunk: 0,
+                started: Instant::now(),
+            },
+        );
+
+        log::info!("Started upload {} ({} bytes)", upload_id, total_size);
         Ok(())
     }
 
-    /// Receive a chunk
+    /// Receive a chunk. Chunks must arrive in order; an upload that breaks
+    /// the rules is aborted and its partial file removed.
     pub async fn receive_chunk(
         &self,
+        conn: u64,
         upload_id: &str,
         chunk_index: u32,
         data: &str, // Base64 encoded
     ) -> Result<(u64, u64)> {
-        // Decode base64
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(data)
             .context("Invalid base64 data")?;
 
+        let key = (conn, upload_id.to_string());
         let mut uploads = self.uploads.lock().await;
-        let state = uploads.get_mut(upload_id)
+        let state = uploads
+            .get_mut(&key)
             .ok_or_else(|| anyhow::anyhow!("Upload not found: {}", upload_id))?;
 
-        // Mark chunk as received
-        if (chunk_index as usize) < state.chunks_received.len() {
-            state.chunks_received[chunk_index as usize] = true;
+        let problem = if chunk_index != state.next_chunk {
+            Some(format!(
+                "Chunk {} out of order (expected {})",
+                chunk_index, state.next_chunk
+            ))
+        } else if decoded.is_empty() {
+            Some("Empty chunk".to_string())
+        } else if state.received + decoded.len() as u64 > state.total_size {
+            Some("Upload exceeds its declared size".to_string())
+        } else {
+            None
+        };
+
+        let write_result = match problem {
+            Some(p) => Err(anyhow::anyhow!(p)),
+            None => state
+                .file
+                .write_all(&decoded)
+                .await
+                .context("Failed to write chunk"),
+        };
+
+        if let Err(e) = write_result {
+            if let Some(state) = uploads.remove(&key) {
+                discard(state).await;
+            }
+            return Err(e);
         }
 
-        // Write data
-        state.file.write_all(&decoded).await
-            .context("Failed to write chunk")?;
-
         state.received += decoded.len() as u64;
-
-        log::debug!("Received chunk {} for upload {} ({}/{} bytes)",
-            chunk_index, upload_id, state.received, state.total_size);
-
+        state.next_chunk += 1;
         Ok((state.received, state.total_size))
     }
 
-    /// Complete an upload and return the file path
-    pub async fn complete_upload(&self, upload_id: &str) -> Result<PathBuf> {
+    /// Hand a fully received upload over for printing. The caller owns the
+    /// file from here on and is responsible for deleting it.
+    pub async fn finish_upload(&self, conn: u64, upload_id: &str) -> Result<FinishedUpload> {
+        let key = (conn, upload_id.to_string());
         let mut uploads = self.uploads.lock().await;
-        let mut state = uploads.remove(upload_id)
+        let state = uploads
+            .get(&key)
             .ok_or_else(|| anyhow::anyhow!("Upload not found: {}", upload_id))?;
 
-        // Flush and close file
+        if state.received != state.total_size {
+            bail!(
+                "Upload incomplete: received {} of {} bytes",
+                state.received,
+                state.total_size
+            );
+        }
+
+        let mut state = uploads.remove(&key).expect("checked above");
         state.file.flush().await?;
         drop(state.file);
 
         log::info!("Completed upload {} ({} bytes)", upload_id, state.received);
-
-        Ok(state.path)
+        Ok(FinishedUpload {
+            path: state.path,
+            content_type: state.content_type,
+        })
     }
 
     /// Cancel an upload
-    pub async fn cancel_upload(&self, upload_id: &str) -> Result<()> {
-        let mut uploads = self.uploads.lock().await;
-        if let Some(state) = uploads.remove(upload_id) {
-            // Clean up partial file
-            drop(state.file);
-            let _ = tokio::fs::remove_file(&state.path).await;
+    pub async fn cancel_upload(&self, conn: u64, upload_id: &str) {
+        let state = self
+            .uploads
+            .lock()
+            .await
+            .remove(&(conn, upload_id.to_string()));
+        if let Some(state) = state {
+            discard(state).await;
             log::info!("Cancelled upload {}", upload_id);
         }
-        Ok(())
+    }
+
+    /// Drop every unfinished upload of a closed connection.
+    pub async fn cancel_connection(&self, conn: u64) {
+        let stale: Vec<UploadState> = {
+            let mut uploads = self.uploads.lock().await;
+            let keys: Vec<_> = uploads.keys().filter(|(c, _)| *c == conn).cloned().collect();
+            keys.into_iter().filter_map(|k| uploads.remove(&k)).collect()
+        };
+        for state in stale {
+            discard(state).await;
+        }
     }
 
     /// Get upload progress
-    pub async fn get_progress(&self, upload_id: &str) -> Option<(u64, u64)> {
+    pub async fn get_progress(&self, conn: u64, upload_id: &str) -> Option<(u64, u64)> {
         let uploads = self.uploads.lock().await;
-        uploads.get(upload_id).map(|s| (s.received, s.total_size))
+        uploads
+            .get(&(conn, upload_id.to_string()))
+            .map(|s| (s.received, s.total_size))
     }
 
-    /// Clean up stale uploads (older than max_age_secs)
-    pub async fn cleanup_stale(&self, max_age_secs: u64) -> Result<u32> {
-        // For now, just clean up any orphaned upload files
-        let cutoff = std::time::SystemTime::now()
-            .checked_sub(std::time::Duration::from_secs(max_age_secs))
-            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-
-        let mut deleted = 0u32;
-
-        let mut entries = tokio::fs::read_dir(&self.cache_dir).await?;
-
-        while let Some(entry) = entries.next_entry().await? {
-            if let Ok(metadata) = entry.metadata().await {
-                if let Ok(modified) = metadata.modified() {
-                    if modified < cutoff {
-                        if tokio::fs::remove_file(entry.path()).await.is_ok() {
-                            deleted += 1;
-                        }
-                    }
-                }
-            }
+    /// Abort uploads that have been open longer than `max_age`.
+    pub async fn cleanup_stale(&self, max_age: Duration) -> u32 {
+        let stale: Vec<UploadState> = {
+            let mut uploads = self.uploads.lock().await;
+            let keys: Vec<_> = uploads
+                .iter()
+                .filter(|(_, s)| s.started.elapsed() > max_age)
+                .map(|(k, _)| k.clone())
+                .collect();
+            keys.into_iter().filter_map(|k| uploads.remove(&k)).collect()
+        };
+        let count = stale.len() as u32;
+        for state in stale {
+            discard(state).await;
         }
-
-        Ok(deleted)
+        count
     }
 
     pub fn cache_dir(&self) -> &Path {
         &self.cache_dir
+    }
+}
+
+async fn discard(state: UploadState) {
+    drop(state.file);
+    let _ = tokio::fs::remove_file(&state.path).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn b64(bytes: &[u8]) -> String {
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    fn files_in(dir: &Path) -> usize {
+        std::fs::read_dir(dir).unwrap().count()
+    }
+
+    #[tokio::test]
+    async fn happy_path_assembles_file() {
+        let dir = tempdir().unwrap();
+        let m = UploadManager::new(dir.path().to_path_buf(), 1024);
+        m.start_upload(1, "u1", "invoice.PDF", 10, None).await.unwrap();
+        assert_eq!(m.receive_chunk(1, "u1", 0, &b64(b"%PDF-")).await.unwrap(), (5, 10));
+        assert_eq!(m.get_progress(1, "u1").await, Some((5, 10)));
+        m.receive_chunk(1, "u1", 1, &b64(b"12345")).await.unwrap();
+        let done = m.finish_upload(1, "u1").await.unwrap();
+        assert_eq!(done.content_type, Some(ContentType::Pdf));
+        assert_eq!(done.path.extension().unwrap(), "pdf");
+        assert_eq!(std::fs::read(&done.path).unwrap(), b"%PDF-12345");
+        assert!(m.finish_upload(1, "u1").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn client_names_never_reach_the_file_system() {
+        let dir = tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        std::fs::create_dir(&cache).unwrap();
+        let m = UploadManager::new(cache.clone(), 1024);
+
+        assert!(m.start_upload(1, "../../evil", "a.pdf", 4, None).await.is_err());
+        assert!(m.start_upload(1, "a/b", "a.pdf", 4, None).await.is_err());
+
+        m.start_upload(1, "ok", "../../../escape.pdf", 4, None).await.unwrap();
+        m.receive_chunk(1, "ok", 0, &b64(b"data")).await.unwrap();
+        let done = m.finish_upload(1, "ok").await.unwrap();
+        assert_eq!(done.path.parent().unwrap(), cache);
+        assert_eq!(files_in(dir.path()), 1, "nothing written outside the cache dir");
+    }
+
+    #[tokio::test]
+    async fn size_limits_are_enforced() {
+        let dir = tempdir().unwrap();
+        let m = UploadManager::new(dir.path().to_path_buf(), 8);
+        assert!(m.start_upload(1, "big", "a.pdf", 9, None).await.is_err());
+        assert!(m.start_upload(1, "empty", "a.pdf", 0, None).await.is_err());
+
+        m.start_upload(1, "u", "a.pdf", 4, None).await.unwrap();
+        assert!(m.receive_chunk(1, "u", 0, &b64(b"toolong")).await.is_err());
+        assert!(m.get_progress(1, "u").await.is_none(), "overflowing upload is aborted");
+        assert_eq!(files_in(dir.path()), 0);
+    }
+
+    #[tokio::test]
+    async fn chunks_must_be_sequential_and_complete() {
+        let dir = tempdir().unwrap();
+        let m = UploadManager::new(dir.path().to_path_buf(), 1024);
+        m.start_upload(1, "u", "a.pdf", 8, None).await.unwrap();
+        assert!(m.receive_chunk(1, "u", 1, &b64(b"abcd")).await.is_err());
+        assert_eq!(files_in(dir.path()), 0);
+
+        m.start_upload(1, "v", "a.pdf", 8, None).await.unwrap();
+        m.receive_chunk(1, "v", 0, &b64(b"abcd")).await.unwrap();
+        assert!(m.finish_upload(1, "v").await.is_err(), "incomplete upload cannot be printed");
+        assert!(m.receive_chunk(1, "v", 1, "not base64!").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn uploads_are_scoped_to_their_connection() {
+        let dir = tempdir().unwrap();
+        let m = UploadManager::new(dir.path().to_path_buf(), 1024);
+        m.start_upload(1, "u", "a.pdf", 4, None).await.unwrap();
+        assert!(m.receive_chunk(2, "u", 0, &b64(b"abcd")).await.is_err());
+        assert!(m.finish_upload(2, "u").await.is_err());
+        assert!(m.start_upload(1, "u", "a.pdf", 4, None).await.is_err(), "duplicate id");
+        m.start_upload(2, "u", "a.pdf", 4, None).await.unwrap();
+
+        m.cancel_connection(1).await;
+        assert!(m.get_progress(1, "u").await.is_none());
+        assert!(m.get_progress(2, "u").await.is_some());
+        assert_eq!(files_in(dir.path()), 1);
+    }
+
+    #[tokio::test]
+    async fn per_connection_upload_cap_and_stale_cleanup() {
+        let dir = tempdir().unwrap();
+        let m = UploadManager::new(dir.path().to_path_buf(), 1024);
+        for i in 0..MAX_UPLOADS_PER_CONNECTION {
+            m.start_upload(1, &format!("u{}", i), "a.pdf", 4, None).await.unwrap();
+        }
+        assert!(m.start_upload(1, "extra", "a.pdf", 4, None).await.is_err());
+        assert_eq!(m.cleanup_stale(Duration::from_secs(60)).await, 0);
+        assert_eq!(m.cleanup_stale(Duration::ZERO).await, MAX_UPLOADS_PER_CONNECTION as u32);
+        assert_eq!(files_in(dir.path()), 0);
     }
 }

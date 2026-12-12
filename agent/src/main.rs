@@ -12,15 +12,20 @@ use tauri::{
 };
 
 fn main() {
-    // Initialize logging
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+    // Settings come first so the configured log level applies. RUST_LOG
+    // still overrides it.
+    let loaded = Settings::load();
+    let level = loaded
+        .as_ref()
+        .map(|s| s.logging.level.clone())
+        .unwrap_or_else(|_| "info".to_string());
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(level))
         .format_timestamp_millis()
         .init();
 
     log::info!("PrintBridge Agent v{} starting...", env!("CARGO_PKG_VERSION"));
 
-    // Load settings
-    let settings = match Settings::load() {
+    let settings = match loaded {
         Ok(s) => Arc::new(s),
         Err(e) => {
             log::error!("Failed to load settings: {}", e);
@@ -40,7 +45,7 @@ fn main() {
         .on_window_event(|event| {
             // Hide window instead of closing
             if let WindowEvent::CloseRequested { api, .. } = event.event() {
-                event.window().hide().unwrap();
+                let _ = event.window().hide();
                 api.prevent_close();
             }
         })
@@ -131,6 +136,17 @@ fn handle_tray_event(app: &tauri::AppHandle, event: SystemTrayEvent) {
 async fn start_server(settings: Arc<Settings>) -> anyhow::Result<()> {
     // Create message handler
     let handler = Arc::new(MessageHandler::new(settings.clone())?);
+
+    // Clear out documents left by an earlier run, then keep the cache tidy.
+    let cleaner = handler.clone();
+    let max_age = settings.printing.max_cache_age;
+    let interval = std::time::Duration::from_secs(settings.printing.cleanup_interval.max(60));
+    tokio::spawn(async move {
+        loop {
+            cleaner.cleanup(max_age).await;
+            tokio::time::sleep(interval).await;
+        }
+    });
 
     // Create and start WebSocket server
     let server = WebSocketServer::new(settings, handler);

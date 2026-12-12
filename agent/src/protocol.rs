@@ -85,7 +85,11 @@ pub enum ClientMessage {
 pub enum AgentMessage {
     /// Welcome message on connection
     #[serde(rename = "welcome")]
-    Welcome { version: String },
+    Welcome {
+        version: String,
+        /// Wire protocol revision. 2 = jobs and batches push status events.
+        protocol: u32,
+    },
 
     /// Response to getStatus
     #[serde(rename = "status")]
@@ -154,6 +158,10 @@ pub enum AgentMessage {
     #[serde(rename = "pong")]
     Pong { id: String },
 
+    /// Generic acknowledgement for requests that have nothing to return
+    #[serde(rename = "ok")]
+    Ok { id: String },
+
     /// Error response
     #[serde(rename = "error")]
     Error {
@@ -173,6 +181,9 @@ impl AgentMessage {
     }
 }
 
+/// Wire protocol revision announced in the welcome message.
+pub const PROTOCOL_VERSION: u32 = 2;
+
 /// Error codes
 pub mod error_codes {
     pub const INVALID_REQUEST: &str = "INVALID_REQUEST";
@@ -183,5 +194,6 @@ pub mod error_codes {
     pub const BATCH_NOT_FOUND: &str = "BATCH_NOT_FOUND";
     pub const UPLOAD_FAILED: &str = "UPLOAD_FAILED";
     pub const UNSUPPORTED_FORMAT: &str = "UNSUPPORTED_FORMAT";
+    pub const NOT_CANCELLABLE: &str = "NOT_CANCELLABLE";
     pub const INTERNAL_ERROR: &str = "INTERNAL_ERROR";
 }

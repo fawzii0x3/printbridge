@@ -1,25 +1,36 @@
 use crate::config::Settings;
-use crate::protocol::{AgentMessage, ClientMessage};
+use crate::protocol::{error_codes, AgentMessage, ClientMessage, PROTOCOL_VERSION};
 use crate::server::MessageHandler;
-use anyhow::Result;
+use anyhow::{bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc, Semaphore};
 use tokio_tungstenite::{
-    accept_hdr_async,
+    accept_hdr_async_with_config,
     tungstenite::{
-        handshake::server::{Request, Response},
+        handshake::server::{ErrorResponse, Request, Response},
+        http::StatusCode,
+        protocol::WebSocketConfig,
         Message,
     },
 };
+
+/// Simultaneous client connections.
+const MAX_CONNECTIONS: usize = 64;
+/// Largest single message. Uploads are chunked, so only inline raw data and
+/// big batch requests come anywhere near this.
+const MAX_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
 
 /// WebSocket server for handling SDK connections
 pub struct WebSocketServer {
     settings: Arc<Settings>,
     handler: Arc<MessageHandler>,
     shutdown_tx: broadcast::Sender<()>,
+    next_connection: AtomicU64,
+    connections: Arc<Semaphore>,
 }
 
 impl WebSocketServer {
@@ -29,16 +40,38 @@ impl WebSocketServer {
             settings,
             handler,
             shutdown_tx,
+            next_connection: AtomicU64::new(1),
+            connections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
         }
     }
 
-    /// Start the WebSocket server
-    pub async fn start(&self) -> Result<()> {
+    /// Bind the listening socket.
+    pub async fn bind(&self) -> Result<TcpListener> {
+        // Without a token, anything that can reach the port can print. That
+        // is acceptable on loopback only.
+        if !self.settings.is_loopback_only() && self.settings.security.auth_token.is_none() {
+            bail!(
+                "Refusing to listen on {} without security.authToken; \
+                 use 127.0.0.1 or configure a token",
+                self.settings.server.host
+            );
+        }
         let addr = format!("{}:{}", self.settings.server.host, self.settings.server.port);
-        let listener = TcpListener::bind(&addr).await?;
+        let listener = TcpListener::bind(&addr)
+            .await
+            .with_context(|| format!("Could not listen on {} (is another agent running?)", addr))?;
+        log::info!("WebSocket server listening on {}", listener.local_addr()?);
+        Ok(listener)
+    }
 
-        log::info!("WebSocket server listening on {}", addr);
+    /// Bind and serve until shut down.
+    pub async fn start(&self) -> Result<()> {
+        let listener = self.bind().await?;
+        self.serve(listener).await
+    }
 
+    /// Accept connections until shut down.
+    pub async fn serve(&self, listener: TcpListener) -> Result<()> {
         let mut shutdown_rx = self.shutdown_tx.subscribe();
 
         loop {
@@ -46,18 +79,27 @@ impl WebSocketServer {
                 result = listener.accept() => {
                     match result {
                         Ok((stream, addr)) => {
+                            let Ok(permit) = self.connections.clone().try_acquire_owned() else {
+                                log::warn!("Connection limit reached, dropping {}", addr);
+                                continue;
+                            };
+                            let conn = self.next_connection.fetch_add(1, Ordering::Relaxed);
                             let settings = self.settings.clone();
                             let handler = self.handler.clone();
                             let mut shutdown = self.shutdown_tx.subscribe();
 
                             tokio::spawn(async move {
-                                if let Err(e) = handle_connection(stream, addr, settings, handler, &mut shutdown).await {
-                                    log::error!("Connection error from {}: {}", addr, e);
+                                let result = handle_connection(stream, addr, conn, settings, &handler, &mut shutdown).await;
+                                handler.connection_closed(conn).await;
+                                drop(permit);
+                                if let Err(e) = result {
+                                    log::warn!("Connection {} from {} ended: {}", conn, addr, e);
                                 }
                             });
                         }
                         Err(e) => {
                             log::error!("Accept error: {}", e);
+                            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                         }
                     }
                 }
@@ -77,127 +119,117 @@ impl WebSocketServer {
     }
 }
 
+/// Best effort: the `id` of a message that failed to parse, so the client
+/// can still match the error to its request.
+fn request_id_of(text: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()?
+        .get("id")?
+        .as_str()
+        .map(str::to_string)
+}
+
 async fn handle_connection(
     stream: TcpStream,
     addr: SocketAddr,
+    conn: u64,
     settings: Arc<Settings>,
-    handler: Arc<MessageHandler>,
+    handler: &MessageHandler,
     shutdown: &mut broadcast::Receiver<()>,
 ) -> Result<()> {
-    log::info!("New connection from {}", addr);
-
-    // Track origin for validation
     let mut client_origin: Option<String> = None;
 
-    // Accept WebSocket connection with header validation
-    let ws_stream = accept_hdr_async(stream, |req: &Request, response: Response| {
-        // Extract and validate Origin header
-        if let Some(origin) = req.headers().get("origin") {
-            if let Ok(origin_str) = origin.to_str() {
-                client_origin = Some(origin_str.to_string());
+    let config = WebSocketConfig {
+        max_message_size: Some(MAX_MESSAGE_SIZE),
+        max_frame_size: Some(MAX_MESSAGE_SIZE),
+        ..Default::default()
+    };
 
-                if !settings.is_origin_allowed(origin_str) {
-                    log::warn!("Rejected connection from origin: {}", origin_str);
-                    return Err(Response::builder()
-                        .status(403)
-                        .body(None)
-                        .unwrap());
-                }
+    let callback = |req: &Request, response: Response| {
+        // An Origin header that is not valid text is treated as a foreign origin.
+        let origin = req
+            .headers()
+            .get("origin")
+            .map(|v| v.to_str().unwrap_or("\u{0}invalid"));
+        client_origin = origin.map(str::to_string);
+
+        match settings.validate_handshake(origin, req.uri().query()) {
+            Ok(()) => Ok(response),
+            Err(status) => {
+                log::warn!(
+                    "Rejected connection from {} (origin: {}): HTTP {}",
+                    addr,
+                    origin.unwrap_or("none"),
+                    status
+                );
+                let mut rejection = ErrorResponse::new(None);
+                *rejection.status_mut() =
+                    StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN);
+                Err(rejection)
             }
         }
+    };
 
-        // Check auth token if required
-        if settings.security.auth_token.is_some() {
-            let has_valid_token = req.uri().query()
-                .and_then(|q| {
-                    q.split('&')
-                        .find(|p| p.starts_with("token="))
-                        .map(|p| &p[6..])
-                })
-                .map(|token| settings.check_auth(Some(token)))
-                .unwrap_or(false);
+    let ws_stream = accept_hdr_async_with_config(stream, callback, Some(config)).await?;
 
-            if !has_valid_token {
-                log::warn!("Rejected connection: invalid or missing auth token");
-                return Err(Response::builder()
-                    .status(401)
-                    .body(None)
-                    .unwrap());
-            }
-        }
-
-        Ok(response)
-    })
-    .await?;
-
-    let origin = client_origin.unwrap_or_else(|| "unknown".to_string());
-    log::info!("WebSocket connection established from {} (origin: {})", addr, origin);
+    log::info!(
+        "Connection {} established from {} (origin: {})",
+        conn,
+        addr,
+        client_origin.as_deref().unwrap_or("none")
+    );
 
     let (mut write, mut read) = ws_stream.split();
 
-    // Send welcome message
-    let welcome = AgentMessage::Welcome {
+    // Replies and pushed job/batch events share one ordered queue.
+    let (out, mut outbound) = mpsc::unbounded_channel::<AgentMessage>();
+    let _ = out.send(AgentMessage::Welcome {
         version: env!("CARGO_PKG_VERSION").to_string(),
-    };
-    let welcome_json = serde_json::to_string(&welcome)?;
-    write.send(Message::Text(welcome_json)).await?;
+        protocol: PROTOCOL_VERSION,
+    });
 
-    // Message handling loop
     loop {
         tokio::select! {
+            Some(message) = outbound.recv() => {
+                write.send(Message::Text(serde_json::to_string(&message)?)).await?;
+            }
             msg = read.next() => {
                 match msg {
                     Some(Ok(Message::Text(text))) => {
                         match serde_json::from_str::<ClientMessage>(&text) {
-                            Ok(client_msg) => {
-                                log::debug!("Received: {:?}", client_msg);
-
-                                let response = handler.handle_message(client_msg).await;
-                                let response_json = serde_json::to_string(&response)?;
-                                write.send(Message::Text(response_json)).await?;
-                            }
+                            Ok(client_msg) => handler.handle_message(conn, client_msg, &out).await,
                             Err(e) => {
-                                log::warn!("Invalid message: {}", e);
-                                let error = AgentMessage::error(
-                                    "unknown".to_string(),
-                                    "INVALID_REQUEST",
+                                // Not logged verbatim: requests can carry auth headers.
+                                log::warn!("Invalid message from connection {}: {}", conn, e);
+                                let _ = out.send(AgentMessage::error(
+                                    request_id_of(&text).unwrap_or_else(|| "unknown".to_string()),
+                                    error_codes::INVALID_REQUEST,
                                     &format!("Invalid message format: {}", e),
-                                );
-                                let error_json = serde_json::to_string(&error)?;
-                                write.send(Message::Text(error_json)).await?;
+                                ));
                             }
                         }
                     }
-                    Some(Ok(Message::Binary(data))) => {
-                        // Handle binary messages (chunked upload data)
-                        log::debug!("Received binary data: {} bytes", data.len());
-                        // Binary handling could be added for more efficient chunk transfer
+                    Some(Ok(Message::Binary(_))) => {
+                        let _ = out.send(AgentMessage::error(
+                            "unknown".to_string(),
+                            error_codes::INVALID_REQUEST,
+                            "Binary messages are not supported",
+                        ));
                     }
                     Some(Ok(Message::Ping(data))) => {
                         write.send(Message::Pong(data)).await?;
                     }
-                    Some(Ok(Message::Pong(_))) => {
-                        // Ignore pong
-                    }
-                    Some(Ok(Message::Close(_))) => {
-                        log::info!("Client {} disconnected", addr);
+                    Some(Ok(Message::Pong(_))) | Some(Ok(Message::Frame(_))) => {}
+                    Some(Ok(Message::Close(_))) | None => {
+                        log::info!("Connection {} closed", conn);
                         break;
-                    }
-                    Some(Ok(Message::Frame(_))) => {
-                        // Raw frames, usually not handled directly
                     }
                     Some(Err(e)) => {
-                        log::error!("WebSocket error: {}", e);
-                        break;
-                    }
-                    None => {
-                        log::info!("Client {} connection closed", addr);
-                        break;
+                        return Err(e.into());
                     }
                 }
             }
             _ = shutdown.recv() => {
-                log::info!("Closing connection to {} due to shutdown", addr);
                 let _ = write.send(Message::Close(None)).await;
                 break;
             }
@@ -205,4 +237,16 @@ async fn handle_connection(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovers_request_id_from_invalid_messages() {
+        assert_eq!(request_id_of(r#"{"type":"nope","id":"msg_1"}"#).as_deref(), Some("msg_1"));
+        assert_eq!(request_id_of(r#"{"type":"print"}"#), None);
+        assert_eq!(request_id_of("not json"), None);
+    }
 }
