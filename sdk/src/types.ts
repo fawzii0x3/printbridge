@@ -6,8 +6,24 @@
 // Configuration
 // ============================================================================
 
+/** The subset of the WebSocket API the SDK relies on. */
+export interface WebSocketLike {
+  readonly readyState: number;
+  onopen: ((event: any) => void) | null;
+  onclose: ((event: any) => void) | null;
+  onerror: ((event: any) => void) | null;
+  onmessage: ((event: any) => void) | null;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+}
+
+export type WebSocketConstructor = new (url: string) => WebSocketLike;
+
 export interface PrintBridgeOptions {
-  /** Host to connect to (default: 'localhost') */
+  /**
+   * Host to connect to (default: '127.0.0.1'). The agent listens on IPv4
+   * loopback only, and 'localhost' can resolve to IPv6 first.
+   */
   host?: string;
   /** Port to connect to (default: 9718) */
   port?: number;
@@ -19,6 +35,15 @@ export interface PrintBridgeOptions {
   maxReconnectAttempts?: number;
   /** Optional auth token */
   authToken?: string;
+  /** How long to wait for the agent to answer a request, in ms (default: 30000) */
+  requestTimeout?: number;
+  /** How long to wait for the connection to open, in ms (default: 10000) */
+  connectTimeout?: number;
+  /**
+   * WebSocket implementation. Defaults to the global one (browsers,
+   * Node.js 22+). Pass the `ws` package's class on older Node.js versions.
+   */
+  WebSocket?: WebSocketConstructor;
 }
 
 // ============================================================================
@@ -26,16 +51,47 @@ export interface PrintBridgeOptions {
 // ============================================================================
 
 export interface PrintRequest {
-  /** URL to download document from */
+  /** URL the agent downloads the document from. Provide `url` or `blob`. */
   url?: string;
   /** Headers to send with URL request (e.g., Authorization) */
   headers?: Record<string, string>;
-  /** Blob data to print (for client-side files) */
+  /** Blob or File to print (for client-side files). Uploaded in chunks. */
   blob?: Blob;
   /** Target printer name (default: system default) */
   printer?: string;
+  /**
+   * Document type. Only needed when the agent cannot tell from the
+   * response's Content-Type, the file name or the file's first bytes.
+   */
+  contentType?: DocumentContentType;
   /** Print options */
   options?: PrintOptions;
+}
+
+export type DocumentContentType =
+  | 'application/pdf'
+  | 'image/png'
+  | 'image/jpeg'
+  | 'image/gif'
+  | 'image/bmp'
+  | 'image/tiff';
+
+export type RawContentType =
+  | 'application/x-escpos'
+  | 'application/x-zpl'
+  | 'application/x-epl'
+  | 'application/octet-stream';
+
+export interface PrintCallOptions {
+  /** Called as a blob is uploaded to the agent. */
+  onUploadProgress?: (progress: UploadProgress) => void;
+}
+
+export interface UploadProgress {
+  /** Bytes the agent has received */
+  received: number;
+  /** Total bytes */
+  total: number;
 }
 
 export interface PrintOptions {
@@ -43,7 +99,7 @@ export interface PrintOptions {
   scaling?: 'fit' | 'shrink' | 'none';
   /** Color mode */
   colorMode?: 'color' | 'monochrome' | 'grayscale';
-  /** Number of copies */
+  /** Number of copies (1-999) */
   copies?: number;
   /** Paper size (e.g., 'letter', 'a4') */
   paperSize?: string;
@@ -54,8 +110,14 @@ export interface PrintOptions {
 }
 
 export interface RawPrintRequest {
-  /** Raw data to send */
+  /** Raw data to send. Provide `data` or `url`. */
   data?: Uint8Array | string;
+  /**
+   * How string `data` becomes bytes (default: 'binary').
+   * - 'binary': one byte per character; every character must be <= U+00FF.
+   * - 'utf8': UTF-8, for example ZPL with `^CI28`.
+   */
+  encoding?: 'binary' | 'utf8';
   /** URL to fetch raw data from */
   url?: string;
   /** Headers for URL request */
@@ -63,7 +125,7 @@ export interface RawPrintRequest {
   /** Target printer name (required) */
   printer: string;
   /** Content type */
-  contentType: 'application/x-escpos' | 'application/x-zpl' | 'application/x-epl' | 'application/octet-stream';
+  contentType: RawContentType;
 }
 
 // ============================================================================
@@ -73,7 +135,7 @@ export interface RawPrintRequest {
 export interface BatchOptions {
   /** Error handling mode */
   onError?: 'stop' | 'continue' | 'retry';
-  /** Max retries for 'retry' mode (default: 3) */
+  /** Max retries per job for 'retry' mode (default: 3, 0 disables retrying) */
   maxRetries?: number;
   /** Retry delay in ms (default: 1000) */
   retryDelay?: number;
@@ -90,7 +152,7 @@ export interface BatchProgress {
   failed: number;
   /** Total number of jobs */
   total: number;
-  /** Current job being processed */
+  /** The job that just finished */
   currentJob?: PrintJob;
 }
 
@@ -122,7 +184,7 @@ export interface PrintJob {
   status: JobStatus;
   /** Target printer */
   printer: string;
-  /** Content type */
+  /** Content type, once known */
   contentType?: string;
   /** Print options */
   options: PrintOptions;
@@ -181,20 +243,29 @@ export interface AgentStatus {
 // Events
 // ============================================================================
 
-export type PrintBridgeEvent =
-  | 'connected'
-  | 'disconnected'
-  | 'reconnecting'
-  | 'error';
+export interface PrintBridgeEvents {
+  connected: () => void;
+  disconnected: (reason: string) => void;
+  reconnecting: (attempt: number) => void;
+  error: (error: Error) => void;
+}
 
-export type PrintJobEvent =
-  | 'status'
-  | 'completed'
-  | 'failed';
+export interface PrintJobEvents {
+  /** Every status change, including the final one */
+  status: (status: JobStatus) => void;
+  completed: () => void;
+  failed: (error: Error) => void;
+  cancelled: () => void;
+}
 
-export type PrintBatchEvent =
-  | 'progress'
-  | 'completed';
+export interface PrintBatchEvents {
+  progress: (progress: BatchProgress) => void;
+  completed: (result: BatchResult) => void;
+}
+
+export type PrintBridgeEvent = keyof PrintBridgeEvents;
+export type PrintJobEvent = keyof PrintJobEvents;
+export type PrintBatchEvent = keyof PrintBatchEvents;
 
 // ============================================================================
 // Protocol Messages (Internal)

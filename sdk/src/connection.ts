@@ -1,199 +1,250 @@
-import type { PrintBridgeOptions, ClientMessage, AgentMessage } from './types';
+import { Emitter } from './emitter';
+import { PrintBridgeError } from './errors';
+import type {
+  AgentMessage,
+  ClientMessage,
+  PrintBridgeOptions,
+  WebSocketConstructor,
+  WebSocketLike,
+} from './types';
 
-type MessageHandler = (message: AgentMessage) => void;
-type EventHandler = (...args: unknown[]) => void;
+const OPEN = 1;
+
+interface ConnectionEvents {
+  connected: () => void;
+  disconnected: (reason: string) => void;
+  reconnecting: (attempt: number) => void;
+  error: (error: Error) => void;
+  message: (message: AgentMessage) => void;
+}
+
+type ResolvedOptions = Required<Omit<PrintBridgeOptions, 'WebSocket'>> & {
+  WebSocket?: WebSocketConstructor;
+};
 
 /**
- * WebSocket connection manager
+ * WebSocket connection manager.
+ *
+ * Reconnection only starts after a connection that was once established is
+ * lost. A first `connect()` that fails simply rejects.
  */
-export class Connection {
-  private ws: WebSocket | null = null;
-  private options: Required<PrintBridgeOptions>;
-  private messageHandler: MessageHandler;
-  private eventHandlers: Map<string, Set<EventHandler>> = new Map();
+export class Connection extends Emitter<ConnectionEvents> {
+  readonly options: ResolvedOptions;
+  private ws: WebSocketLike | null = null;
+  private connecting: Promise<void> | null = null;
   private reconnectAttempts = 0;
-  private reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
-  private isConnecting = false;
-  private shouldReconnect = true;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectCycle = false;
+  private closedByUser = false;
 
-  constructor(options: PrintBridgeOptions, messageHandler: MessageHandler) {
+  constructor(options: PrintBridgeOptions = {}) {
+    super();
     this.options = {
-      host: options.host ?? 'localhost',
+      host: options.host ?? '127.0.0.1',
       port: options.port ?? 9718,
       reconnect: options.reconnect ?? true,
       reconnectInterval: options.reconnectInterval ?? 3000,
       maxReconnectAttempts: options.maxReconnectAttempts ?? 10,
       authToken: options.authToken ?? '',
+      requestTimeout: options.requestTimeout ?? 30000,
+      connectTimeout: options.connectTimeout ?? 10000,
+      WebSocket: options.WebSocket,
     };
-    this.messageHandler = messageHandler;
   }
 
-  /**
-   * Connect to the PrintBridge agent
-   */
-  async connect(): Promise<void> {
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      return;
-    }
-
-    if (this.isConnecting) {
-      // Wait for existing connection attempt
-      return new Promise((resolve, reject) => {
-        const checkConnection = () => {
-          if (this.ws?.readyState === WebSocket.OPEN) {
-            resolve();
-          } else if (!this.isConnecting) {
-            reject(new Error('Connection failed'));
-          } else {
-            setTimeout(checkConnection, 100);
-          }
-        };
-        checkConnection();
-      });
-    }
-
-    this.isConnecting = true;
-    this.shouldReconnect = true;
-
-    return new Promise((resolve, reject) => {
-      try {
-        let url = `ws://${this.options.host}:${this.options.port}`;
-        if (this.options.authToken) {
-          url += `?token=${encodeURIComponent(this.options.authToken)}`;
-        }
-
-        this.ws = new WebSocket(url);
-
-        this.ws.onopen = () => {
-          this.isConnecting = false;
-          this.reconnectAttempts = 0;
-          this.emit('connected');
-          resolve();
-        };
-
-        this.ws.onclose = (event) => {
-          this.isConnecting = false;
-          const wasConnected = this.ws !== null;
-          this.ws = null;
-
-          if (wasConnected) {
-            this.emit('disconnected', event.reason || 'Connection closed');
-          }
-
-          if (this.shouldReconnect && this.options.reconnect) {
-            this.scheduleReconnect();
-          }
-        };
-
-        this.ws.onerror = (error) => {
-          this.isConnecting = false;
-          this.emit('error', error);
-          if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-            reject(new Error('Failed to connect to PrintBridge agent'));
-          }
-        };
-
-        this.ws.onmessage = (event) => {
-          try {
-            const message = JSON.parse(event.data) as AgentMessage;
-            this.messageHandler(message);
-          } catch (e) {
-            console.error('Failed to parse message:', e);
-          }
-        };
-      } catch (error) {
-        this.isConnecting = false;
-        reject(error);
-      }
-    });
+  /** The agent's address, without the auth token. */
+  get url(): string {
+    const host = this.options.host.includes(':') && !this.options.host.startsWith('[')
+      ? `[${this.options.host}]`
+      : this.options.host;
+    return `ws://${host}:${this.options.port}`;
   }
 
-  /**
-   * Disconnect from the agent
-   */
+  /** Connect to the agent. Concurrent calls share one attempt. */
+  connect(): Promise<void> {
+    if (this.isConnected()) {
+      return Promise.resolve();
+    }
+    this.closedByUser = false;
+    if (this.reconnectTimer) {
+      // An explicit connect() during the back-off wait tries right away.
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (!this.connecting) {
+      const attempt = this.open();
+      const done = () => {
+        if (this.connecting === attempt) this.connecting = null;
+      };
+      this.connecting = attempt;
+      attempt.then(done, done);
+    }
+    return this.connecting;
+  }
+
+  /** Close the connection and stop reconnecting. */
   disconnect(): void {
-    this.shouldReconnect = false;
-    if (this.reconnectTimeout) {
-      clearTimeout(this.reconnectTimeout);
-      this.reconnectTimeout = null;
+    this.closedByUser = true;
+    this.reconnectCycle = false;
+    this.reconnectAttempts = 0;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
     }
-    if (this.ws) {
-      this.ws.close();
-      this.ws = null;
-    }
+    this.ws?.close(1000, 'Client disconnected');
   }
 
-  /**
-   * Check if connected
-   */
   isConnected(): boolean {
-    return this.ws?.readyState === WebSocket.OPEN;
+    return this.ws?.readyState === OPEN;
   }
 
-  /**
-   * Send a message to the agent
-   */
+  /** Send a message. Throws when not connected. */
   send(message: ClientMessage): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      throw new Error('Not connected to PrintBridge agent');
+    if (!this.ws || this.ws.readyState !== OPEN) {
+      throw new PrintBridgeError('NOT_CONNECTED', 'Not connected to the PrintBridge agent');
     }
     this.ws.send(JSON.stringify(message));
   }
 
-  /**
-   * Add event listener
-   */
-  on(event: string, handler: EventHandler): void {
-    if (!this.eventHandlers.has(event)) {
-      this.eventHandlers.set(event, new Set());
-    }
-    this.eventHandlers.get(event)!.add(handler);
-  }
-
-  /**
-   * Remove event listener
-   */
-  off(event: string, handler: EventHandler): void {
-    this.eventHandlers.get(event)?.delete(handler);
-  }
-
-  /**
-   * Emit event
-   */
-  private emit(event: string, ...args: unknown[]): void {
-    this.eventHandlers.get(event)?.forEach(handler => {
-      try {
-        handler(...args);
-      } catch (e) {
-        console.error('Event handler error:', e);
+  private open(): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const WS: WebSocketConstructor | undefined =
+        this.options.WebSocket ??
+        (globalThis as { WebSocket?: WebSocketConstructor }).WebSocket;
+      if (!WS) {
+        reject(
+          new PrintBridgeError(
+            'CONNECT_FAILED',
+            'No WebSocket implementation found. Pass one with the WebSocket option.'
+          )
+        );
+        return;
       }
+
+      let target = this.url;
+      if (this.options.authToken) {
+        target += `/?token=${encodeURIComponent(this.options.authToken)}`;
+      }
+
+      let ws: WebSocketLike;
+      try {
+        ws = new WS(target);
+      } catch (e) {
+        reject(
+          new PrintBridgeError(
+            'CONNECT_FAILED',
+            `Could not open a connection to ${this.url}: ${(e as Error).message}`
+          )
+        );
+        this.afterFailedAttempt();
+        return;
+      }
+      this.ws = ws;
+
+      // Everything below is tied to this socket, so a late event from an old
+      // socket can never disturb a newer connection.
+      let opened = false;
+      let failure: PrintBridgeError | null = null;
+
+      const timer = setTimeout(() => {
+        if (!opened) {
+          failure = new PrintBridgeError(
+            'CONNECT_TIMEOUT',
+            `Timed out connecting to the PrintBridge agent at ${this.url}`
+          );
+          ws.close();
+        }
+      }, this.options.connectTimeout);
+
+      ws.onopen = () => {
+        opened = true;
+        clearTimeout(timer);
+        this.reconnectAttempts = 0;
+        this.reconnectCycle = false;
+        resolve();
+        this.emit('connected');
+      };
+
+      ws.onmessage = (event: { data: unknown }) => {
+        let message: AgentMessage;
+        try {
+          message = JSON.parse(String(event.data)) as AgentMessage;
+        } catch {
+          return;
+        }
+        if (message && typeof message.type === 'string') {
+          this.emit('message', message);
+        }
+      };
+
+      ws.onerror = () => {
+        // A close event always follows; errors on an established connection
+        // are still worth surfacing.
+        if (opened) {
+          this.emit('error', new PrintBridgeError('CONNECTION_ERROR', 'WebSocket error'));
+        }
+      };
+
+      ws.onclose = (event: { reason?: string }) => {
+        clearTimeout(timer);
+        ws.onopen = ws.onclose = ws.onerror = ws.onmessage = null;
+        if (this.ws === ws) {
+          this.ws = null;
+        }
+
+        if (!opened) {
+          reject(
+            failure ??
+              new PrintBridgeError(
+                'CONNECT_FAILED',
+                `Could not connect to the PrintBridge agent at ${this.url}. ` +
+                  "Check that it is running and that this page's origin is in its allowedOrigins."
+              )
+          );
+          this.afterFailedAttempt();
+          return;
+        }
+
+        this.emit('disconnected', event?.reason || 'Connection closed');
+        if (!this.closedByUser && this.options.reconnect) {
+          this.reconnectCycle = true;
+          this.scheduleReconnect();
+        }
+      };
     });
   }
 
-  /**
-   * Schedule reconnection attempt
-   */
+  private afterFailedAttempt(): void {
+    if (this.reconnectCycle && !this.closedByUser) {
+      this.scheduleReconnect();
+    }
+  }
+
   private scheduleReconnect(): void {
-    if (this.reconnectTimeout) {
+    if (this.reconnectTimer) {
       return;
     }
-
-    if (
-      this.options.maxReconnectAttempts > 0 &&
-      this.reconnectAttempts >= this.options.maxReconnectAttempts
-    ) {
-      this.emit('error', new Error('Max reconnect attempts reached'));
+    const max = this.options.maxReconnectAttempts;
+    if (max > 0 && this.reconnectAttempts >= max) {
+      this.reconnectCycle = false;
+      this.reconnectAttempts = 0;
+      this.emit(
+        'error',
+        new PrintBridgeError(
+          'RECONNECT_FAILED',
+          `Gave up reconnecting to the PrintBridge agent after ${max} attempts`
+        )
+      );
       return;
     }
 
     this.reconnectAttempts++;
     this.emit('reconnecting', this.reconnectAttempts);
 
-    this.reconnectTimeout = setTimeout(() => {
-      this.reconnectTimeout = null;
-      this.connect().catch(() => {
-        // Reconnect failed, will retry
-      });
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      // A failed attempt schedules the next one from the close handler.
+      this.connect().catch(() => undefined);
     }, this.options.reconnectInterval);
   }
 }
