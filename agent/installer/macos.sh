@@ -23,9 +23,20 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 lipo -create -output "$app/Contents/MacOS/printbridge-agent" "${binaries[@]}"
 sed "s/@VERSION@/$version/g" "$agent/installer/Info.plist" > "$app/Contents/Info.plist"
 cp "$agent/icons/icon.icns" "$app/Contents/Resources/"
-# Ad-hoc signature: without any, macOS calls a downloaded app damaged.
-codesign --force --sign - "$app"
+# Sign with a Developer ID Application certificate when APPLE_SIGNING_IDENTITY
+# is set; otherwise fall back to an ad-hoc signature (without any signature,
+# macOS reports a downloaded app as damaged).
+if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+  codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$app/Contents/MacOS/printbridge-agent"
+  codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$app"
+else
+  codesign --force --sign - "$app"
+fi
 
 ln -s /Applications "$stage/Applications"
 mkdir -p "$(dirname "$out")"
 hdiutil create -volname PrintBridge -srcfolder "$stage" -ov -format UDZO "$out"
+
+if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+  codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$out"
+fi

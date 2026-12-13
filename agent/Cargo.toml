@@ -1,6 +1,6 @@
 [package]
 name = "printbridge-agent"
-version = "2.2.0"
+version = "2.2.1"
 description = "PrintBridge desktop agent for local printing from web applications"
 authors = ["PrintBridge Contributors"]
 license = "MIT"
