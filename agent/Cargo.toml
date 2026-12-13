@@ -42,8 +42,8 @@ uuid = { version = "1.7", features = ["v4", "serde"] }
 # File system paths
 dirs = "5.0"
 
-# Time handling
-chrono = { version = "0.4", features = ["serde"] }
+# Timestamps (RFC 3339 on the wire)
+jiff = { version = "1", default-features = false, features = ["std", "serde"] }
 
 # Base64 encoding for chunked uploads
 base64 = "0.21"

@@ -402,7 +402,7 @@ impl Inner {
         let mut jobs = self.jobs.lock().unwrap();
 
         if jobs.len() >= MAX_RETAINED_JOBS {
-            let mut finished: Vec<(String, chrono::DateTime<chrono::Utc>)> = jobs
+            let mut finished: Vec<(String, jiff::Timestamp)> = jobs
                 .iter()
                 .filter(|(_, e)| e.job.status.is_terminal())
                 .map(|(id, e)| (id.clone(), e.job.updated_at))

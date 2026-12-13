@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 /// Print job status
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,13 +254,13 @@ pub struct PrintJob {
     pub options: PrintOptions,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 impl PrintJob {
     pub fn new(printer: &str, content_type: Option<ContentType>, options: PrintOptions) -> Self {
-        let now = Utc::now();
+        let now = Timestamp::now();
         Self {
             id: Uuid::new_v4().to_string(),
             status: JobStatus::Pending,
@@ -275,13 +275,13 @@ impl PrintJob {
 
     pub fn set_status(&mut self, status: JobStatus) {
         self.status = status;
-        self.updated_at = Utc::now();
+        self.updated_at = Timestamp::now();
     }
 
     pub fn set_error(&mut self, error: String) {
         self.error = Some(error);
         self.status = JobStatus::Failed;
-        self.updated_at = Utc::now();
+        self.updated_at = Timestamp::now();
     }
 }
 
@@ -387,6 +387,17 @@ pub struct BatchResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timestamps_are_rfc3339_utc_on_the_wire() {
+        let job = PrintJob::new("P", None, PrintOptions::default());
+        let json = serde_json::to_value(&job).unwrap();
+        for key in ["createdAt", "updatedAt"] {
+            let text = json[key].as_str().unwrap();
+            assert!(text.ends_with('Z') && text.contains('T'), "{}: {}", key, text);
+            assert_eq!(text.parse::<Timestamp>().unwrap(), job.created_at);
+        }
+    }
 
     #[test]
     fn mime_parsing_ignores_parameters_and_case() {
