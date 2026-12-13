@@ -9,6 +9,7 @@ use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 fn main() {
     // Settings come first so the configured log level applies. RUST_LOG
@@ -34,6 +35,7 @@ fn main() {
     };
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .on_window_event(|window, event| {
             // Closing the window only hides it; the agent keeps running in the tray.
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -43,6 +45,14 @@ fn main() {
         })
         .setup(move |app| {
             build_tray(app)?;
+
+            // Start at login, so printing works after a restart with nobody
+            // having to remember the agent. Not for development builds.
+            if !cfg!(debug_assertions) {
+                if let Err(e) = app.autolaunch().enable() {
+                    log::warn!("Could not set PrintBridge to start at login: {}", e);
+                }
+            }
 
             let settings = settings.clone();
             let app_handle = app.handle().clone();

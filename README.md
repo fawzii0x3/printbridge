@@ -20,9 +20,11 @@ Your app sends a document URL; the agent downloads and prints it. The browser ne
 
 ## Quick start
 
-### 1. Run the agent
+### 1. Install the agent
 
-Build it from source (see [Development](#development)). No printer at hand, or just trying the SDK? Run the mock agent, which speaks the real protocol with fake printers:
+Download and open the installer from the [latest release](https://github.com/fawzii0x3/printbridge/releases/latest): `PrintBridge-Setup.exe` (Windows) or `PrintBridge-Setup.dmg` (macOS). It needs no administrator rights and no terminal, and the agent starts at login from then on. The installers are not signed with a paid certificate: on Windows choose **More info → Run anyway**, on macOS **System Settings → Privacy & Security → Open Anyway**.
+
+No printer at hand, or just trying the SDK? Run the mock agent, which speaks the real protocol with fake printers:
 
 ```bash
 cd agent
@@ -202,7 +204,7 @@ A program on the same machine that is not a browser can connect without an `Orig
 
 | Platform | Engine | Status |
 |----------|--------|--------|
-| Windows 10/11 | SumatraPDF for PDF and images (Paint as a fallback for images, without print options), Win32 spooler for raw | Primary target. Built and unit-tested in CI. Bundle `SumatraPDF.exe` next to the agent or install it. |
+| Windows 10/11 | SumatraPDF for PDF and images (Paint as a fallback for images, without print options), Win32 spooler for raw | Primary target. Built and unit-tested in CI. The Windows installer includes SumatraPDF. |
 | macOS, Linux | CUPS (`lp`, `lpstat`) for PDF, images and raw | New in this fork, experimental. |
 
 Rendered documents: PDF, PNG, JPEG, GIF, BMP, TIFF. Raw: ESC/POS, ZPL, EPL, or any byte stream.

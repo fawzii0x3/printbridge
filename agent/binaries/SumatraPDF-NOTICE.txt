@@ -1,0 +1,6 @@
+The Windows installer includes SumatraPDF 3.6.1, unmodified, which PrintBridge
+runs as a separate program to print PDF and image documents.
+
+SumatraPDF is free software under the GNU General Public License version 3.
+Licence: https://www.gnu.org/licenses/gpl-3.0.txt
+Source code: https://github.com/sumatrapdfreader/sumatrapdf/tree/3.6.1rel

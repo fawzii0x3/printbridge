@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.1.0
+
+Install without a terminal.
+
+### Added
+
+- **Installers:** `PrintBridge-Setup.exe` (Windows, per user, no administrator rights) and `PrintBridge-Setup.dmg` (macOS, universal) replace the bare Windows and macOS binaries. The Windows one includes SumatraPDF, so PDF and image printing work as installed.
+- **Start at login:** the agent registers itself on first run.
+
 ## 2.0.2
 
 Security hardening release across the agent, SDK, UI, and release workflows.
