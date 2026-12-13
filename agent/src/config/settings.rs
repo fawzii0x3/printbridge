@@ -392,10 +392,25 @@ pub(crate) fn is_internal_ip(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(ip) => is_internal_v4(ip),
         std::net::IpAddr::V6(ip) => {
-            if let Some(v4) = ip.to_ipv4_mapped() {
-                return is_internal_v4(v4);
+            // IPv4-mapped/-compatible (::ffff:a.b.c.d, ::a.b.c.d), NAT64
+            // (64:ff9b::a.b.c.d) and 6to4 (2002:aabb:ccdd::) all carry an
+            // IPv4 address that must pass the same check.
+            let seg = ip.segments();
+            let embedded = |hi: u16, lo: u16| {
+                std::net::Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8)
+            };
+            if let Some(v4) = ip.to_ipv4() {
+                if !ip.is_loopback() && !ip.is_unspecified() {
+                    return is_internal_v4(v4);
+                }
             }
-            let first = ip.segments()[0];
+            if seg[..6] == [0x64, 0xff9b, 0, 0, 0, 0] && is_internal_v4(embedded(seg[6], seg[7])) {
+                return true;
+            }
+            if seg[0] == 0x2002 && is_internal_v4(embedded(seg[1], seg[2])) {
+                return true;
+            }
+            let first = seg[0];
             ip.is_loopback()
                 || ip.is_unspecified()
                 || ip.is_multicast()
@@ -563,10 +578,12 @@ mod tests {
     fn internal_hosts_are_recognised() {
         for h in ["localhost", "LOCALHOST.", "127.0.0.1", "10.1.2.3", "192.168.0.5", "172.16.0.1",
                   "169.254.169.254", "100.64.0.1", "0.0.0.0", "[::1]", "::1", "fd00::1", "fe80::1",
-                  "::ffff:127.0.0.1", "printer.local", "db.internal", "app.localhost"] {
+                  "::ffff:127.0.0.1", "::127.0.0.1", "64:ff9b::a9fe:a9fe", "64:ff9b::10.0.0.1",
+                  "2002:c0a8:0001::1", "2002:7f00:1::", "printer.local", "db.internal", "app.localhost"] {
             assert!(is_internal_host(h), "{} should be internal", h);
         }
-        for h in ["example.com", "8.8.8.8", "172.32.0.1", "100.128.0.1", "2606:4700::1111"] {
+        for h in ["example.com", "8.8.8.8", "172.32.0.1", "100.128.0.1", "2606:4700::1111",
+                  "::ffff:8.8.8.8", "64:ff9b::808:808", "2002:808:808::1"] {
             assert!(!is_internal_host(h), "{} should be public", h);
         }
         let mut s = Settings::default();

@@ -1,11 +1,11 @@
 # Changelog
 
-## 2.0.1
+## 2.0.1 (unreleased)
 
 ### Security
 
 - **SSRF protection:** the agent no longer downloads from loopback, private, link-local (e.g. `169.254.169.254`), CGNAT or unique-local addresses, `localhost`, `.local` and `.internal` names, also across redirects. Turn off with `security.blockPrivateHosts: false`.
-- **DNS rebinding:** host names are resolved by the agent itself and every internal address is dropped, so a public name that points at the local network is refused too. Errors say so ("Internal address is not allowed") instead of a bare "error sending request". Proxies are not used while `blockPrivateHosts` is on, since a proxy would resolve the name instead.
+- **DNS rebinding:** host names are resolved by the agent itself and every internal address is dropped, so a public name that points at the local network is refused too. Errors say so ("Internal address is not allowed") instead of a bare "error sending request". IPv6 addresses that embed an internal IPv4 address (IPv4-mapped/-compatible, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) are refused as well.
 - Upgraded `reqwest` 0.11 to 0.12, which removes the vulnerable `rustls 0.21`, `rustls-webpki 0.101`, `h2 0.3` and `webpki-roots 0.25` from the build.
 - The settings window now has a strict Content-Security-Policy and no network access.
 - Added protocol-level security tests: SSRF, cross-connection upload access, hostile upload IDs and file names, size limits, malformed and oversized messages, batch validation.
@@ -16,6 +16,7 @@
 
 ### Changed
 
+- **Proxies:** while `security.blockPrivateHosts` is on (the default), the agent connects directly and ignores `HTTP_PROXY` / `HTTPS_PROXY`, because a proxy would resolve host names on the agent's behalf and bypass the internal-address check. On a network that only allows web access through a proxy, set `blockPrivateHosts: false`.
 - Linux builds need `libwebkit2gtk-4.1-dev` and `libxdo-dev` (was `libwebkit2gtk-4.0-dev`).
 
 ### Fixed
