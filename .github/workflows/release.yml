@@ -4,6 +4,11 @@ on:
   push:
     tags:
       - 'v*'
+  # Builds and tests the installers without releasing them.
+  pull_request:
+    paths:
+      - 'agent/**'
+      - '.github/workflows/release.yml'
 
 permissions:
   contents: read
@@ -48,10 +53,10 @@ jobs:
           path: sdk/dist/
 
   # ==========================================================================
-  # Build Agent - Windows
+  # Build Agent - Windows installer
   # ==========================================================================
   build-windows:
-    name: Build Agent (Windows)
+    name: Installer (Windows)
     runs-on: windows-latest
 
     steps:
@@ -62,6 +67,10 @@ jobs:
         with:
           toolchain: stable
 
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
       - name: Run tests
         working-directory: agent
         run: cargo test --locked --release
@@ -70,17 +79,66 @@ jobs:
         working-directory: agent
         run: cargo build --locked --release
 
-      - name: Upload Windows artifact
+      # PDF and image printing need SumatraPDF, so the installer carries it.
+      - name: Collect the installer's files
+        shell: pwsh
+        env:
+          SUMATRA_VERSION: '3.6.1'
+          SUMATRA_SHA256: '98b33a518d42986856d225064b0cd2d3643ecf78cbf84ab873d26cc51877a544'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory stage/binaries | Out-Null
+          curl.exe -fsSL -o sumatra.zip "https://www.sumatrapdfreader.org/dl/rel/$env:SUMATRA_VERSION/SumatraPDF-$env:SUMATRA_VERSION-64.zip"
+          if ((Get-FileHash sumatra.zip -Algorithm SHA256).Hash -ne $env:SUMATRA_SHA256) { throw 'SumatraPDF checksum mismatch' }
+          Expand-Archive sumatra.zip -DestinationPath stage/binaries
+          Rename-Item "stage/binaries/SumatraPDF-$env:SUMATRA_VERSION-64.exe" SumatraPDF.exe
+          Copy-Item agent/binaries/SumatraPDF-NOTICE.txt stage/binaries/
+          Copy-Item agent/target/release/printbridge-agent.exe stage/
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (-not (Test-Path $makensis)) {
+            choco install nsis --version=3.11 -y --no-progress
+            if ($LASTEXITCODE) { throw 'Could not install NSIS' }
+          }
+          $version = (Select-String -Path agent/Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          New-Item -ItemType Directory out | Out-Null
+          & $makensis /V2 "/DVERSION=$version" "/DSOURCE=$PWD\stage" "/DOUTFILE=$PWD\out\PrintBridge-Setup.exe" agent\installer\windows.nsi
+          if ($LASTEXITCODE) { throw 'makensis failed' }
+
+      # What a user does: run the installer. Then connect as a local page would.
+      - name: Install, connect and uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $runKey = 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Run'
+          $dir = Join-Path $env:LOCALAPPDATA 'PrintBridge'
+          $agent = Join-Path $dir 'printbridge-agent.exe'
+          Start-Process ./out/PrintBridge-Setup.exe -ArgumentList '/S' -Wait
+          if (-not (Test-Path (Join-Path $dir 'binaries/SumatraPDF.exe'))) { throw 'SumatraPDF was not installed' }
+          Start-Process $agent
+          node agent/scripts/smoke.mjs http://localhost
+          if ($LASTEXITCODE) { throw 'The installed agent did not answer' }
+          if (-not (Get-ItemProperty $runKey).PrintBridge) { throw 'PrintBridge did not set itself to start at login' }
+          # _?= makes the uninstaller finish before returning.
+          Start-Process (Join-Path $dir 'uninstall.exe') -ArgumentList '/S', "_?=$dir" -Wait
+          if (Test-Path $agent) { throw 'The agent was not uninstalled' }
+          if ((Get-ItemProperty $runKey).PrintBridge) { throw 'The start-at-login entry was left behind' }
+
+      - name: Upload Windows installer
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: printbridge-windows-x64
-          path: agent/target/release/printbridge-agent.exe
+          name: printbridge-windows
+          path: out/PrintBridge-Setup.exe
 
   # ==========================================================================
-  # Build Agent - macOS
+  # Build Agent - macOS disk image
   # ==========================================================================
   build-macos:
-    name: Build Agent (macOS)
+    name: Installer (macOS)
     runs-on: macos-latest
 
     steps:
@@ -90,20 +148,38 @@ jobs:
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
 
       - name: Run tests
         working-directory: agent
         run: cargo test --locked --release
 
-      - name: Build release
-        working-directory: agent
-        run: cargo build --locked --release
+      - name: Build the disk image
+        run: agent/installer/macos.sh out/PrintBridge-Setup.dmg aarch64-apple-darwin x86_64-apple-darwin
 
-      - name: Upload macOS artifact
+      - name: Install and connect
+        run: |
+          hdiutil attach out/PrintBridge-Setup.dmg -nobrowse -mountpoint "$RUNNER_TEMP/dmg"
+          cp -R "$RUNNER_TEMP/dmg/PrintBridge.app" /Applications/
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          app=/Applications/PrintBridge.app
+          codesign --verify --strict "$app"
+          lipo "$app/Contents/MacOS/printbridge-agent" -verify_arch x86_64 arm64
+          "$app/Contents/MacOS/printbridge-agent" &
+          agent=$!
+          node agent/scripts/smoke.mjs http://localhost
+          test -f "$HOME/Library/LaunchAgents/PrintBridge.plist"
+          kill "$agent"
+
+      - name: Upload macOS disk image
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: printbridge-macos-x64
-          path: agent/target/release/printbridge-agent
+          name: printbridge-macos
+          path: out/PrintBridge-Setup.dmg
 
   # ==========================================================================
   # Build Agent - Linux
@@ -144,6 +220,7 @@ jobs:
   # ==========================================================================
   create-release:
     name: Create Release
+    if: startsWith(github.ref, 'refs/tags/')
     needs: [build-sdk, build-windows, build-macos, build-linux]
     runs-on: ubuntu-latest
 
@@ -166,16 +243,10 @@ jobs:
           cp -r artifacts/sdk-dist release/sdk
           cd release && zip -r printbridge-sdk-${{ github.ref_name }}.zip sdk && cd ..
 
-          # Windows
-          if [ -f artifacts/printbridge-windows-x64/printbridge-agent.exe ]; then
-            cp artifacts/printbridge-windows-x64/printbridge-agent.exe release/PrintBridge-${{ github.ref_name }}-windows-x64.exe
-          fi
-
-          # macOS
-          if [ -f artifacts/printbridge-macos-x64/printbridge-agent ]; then
-            cp artifacts/printbridge-macos-x64/printbridge-agent release/PrintBridge-${{ github.ref_name }}-macos-x64
-            chmod +x release/PrintBridge-${{ github.ref_name }}-macos-x64
-          fi
+          # Installers keep one name in every release, so that
+          # releases/latest/download/<name> always points at the newest.
+          cp artifacts/printbridge-windows/PrintBridge-Setup.exe release/
+          cp artifacts/printbridge-macos/PrintBridge-Setup.dmg release/
 
           # Linux
           if [ -f artifacts/printbridge-linux-x64/printbridge-agent ]; then

@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.2.0
+
+Agent release: Windows and macOS installers. The SDK and the wire protocol are unchanged, so the SDK stays at 2.1.0.
+
+### Added
+
+- **Installers:** `PrintBridge-Setup.exe` (Windows, per user, no administrator rights) and `PrintBridge-Setup.dmg` (macOS, universal) replace the bare Windows and macOS binaries. The Windows one includes SumatraPDF, so PDF and image printing work as installed.
+- **Start at login:** the agent registers itself for the current user when it runs. This applies to the Linux binary too.
+- Pull requests that touch the agent build both installers, install them and connect to the installed agent.
+
 ## 2.1.0
 
 Agent release: the desktop agent drops Tauri for a plain tray icon and sheds unused dependencies. The SDK and the wire protocol are unchanged.
