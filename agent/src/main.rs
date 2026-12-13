@@ -9,7 +9,27 @@ use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
-use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+
+/// Register this program to start when the current user signs in.
+///
+/// Never for all users: the installer is per user, and the uninstaller only
+/// removes this user's entry. Left to itself the library writes the machine-wide
+/// registry key whenever it happens to run with administrator rights.
+fn start_at_login() -> Result<(), Box<dyn std::error::Error>> {
+    let mut exe = std::env::current_exe()?;
+    // Resolve links on macOS only: on Windows this would add a `\\?\` prefix.
+    if cfg!(target_os = "macos") {
+        exe = exe.canonicalize()?;
+    }
+    auto_launch::AutoLaunchBuilder::new()
+        .set_app_name("PrintBridge")
+        .set_app_path(&exe.to_string_lossy())
+        .set_windows_enable_mode(auto_launch::WindowsEnableMode::CurrentUser)
+        .set_macos_launch_mode(auto_launch::MacOSLaunchMode::LaunchAgent)
+        .build()?
+        .enable()?;
+    Ok(())
+}
 
 fn main() {
     // Settings come first so the configured log level applies. RUST_LOG
@@ -35,7 +55,6 @@ fn main() {
     };
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .on_window_event(|window, event| {
             // Closing the window only hides it; the agent keeps running in the tray.
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -49,7 +68,7 @@ fn main() {
             // Start at login, so printing works after a restart with nobody
             // having to remember the agent. Not for development builds.
             if !cfg!(debug_assertions) {
-                if let Err(e) = app.autolaunch().enable() {
+                if let Err(e) = start_at_login() {
                     log::warn!("Could not set PrintBridge to start at login: {}", e);
                 }
             }

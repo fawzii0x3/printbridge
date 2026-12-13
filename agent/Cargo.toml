@@ -13,7 +13,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 # Tauri
 tauri = { version = "2.13", features = ["tray-icon", "image-png"] }
-tauri-plugin-autostart = "2"
+
+# Start at login
+auto-launch = "0.6"
 
 # Async runtime
 tokio = { version = "1.36", features = ["full"] }
