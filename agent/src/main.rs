@@ -11,7 +11,7 @@ use std::sync::Arc;
 use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 const OPEN_SETTINGS: &str = "open-settings";
 const QUIT: &str = "quit";
@@ -69,6 +69,10 @@ fn main() {
         event_loop.set_activation_policy(ActivationPolicy::Accessory);
     }
 
+    // Clicks and hovers on the icon itself are not used. Without a handler
+    // tray-icon queues every one in an unbounded channel nobody reads.
+    TrayIconEvent::set_event_handler(Some(|_| {}));
+
     let proxy = event_loop.create_proxy();
     MenuEvent::set_event_handler(Some(Arc::new(move |event| {
         let _ = proxy.send_event(UserEvent::Menu(event));
@@ -82,22 +86,29 @@ fn main() {
         }
     });
 
+    // Owned by the loop so the server keeps running until we exit.
+    let mut runtime = Some(runtime);
     let mut tray: Option<Tray> = None;
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
-        // Owned by the loop so the server keeps running until we exit.
-        let _ = &runtime;
 
         match event {
             // The tray must be created once the loop is running (macOS).
             Event::NewEvents(StartCause::Init) => match Tray::build() {
                 Ok(t) => tray = Some(t),
-                Err(e) => log::error!("Could not create the tray icon: {:#}", e),
+                // Without the tray the agent could not be seen or quit.
+                Err(e) => fail(format!("Could not create the tray icon: {:#}", e)),
             },
             Event::UserEvent(UserEvent::Menu(event)) => match event.id.as_ref() {
                 OPEN_SETTINGS => open_settings_folder(),
                 QUIT => {
                     log::info!("User requested quit");
+                    // Dropping the runtime would wait without limit for
+                    // blocking work such as a print command stuck on an
+                    // offline printer, keeping the port bound.
+                    if let Some(runtime) = runtime.take() {
+                        runtime.shutdown_background();
+                    }
                     *control_flow = ControlFlow::Exit;
                 }
                 _ => {}
