@@ -95,7 +95,17 @@ fn main() {
         match event {
             // The tray must be created once the loop is running (macOS).
             Event::NewEvents(StartCause::Init) => match Tray::build() {
-                Ok(t) => tray = Some(t),
+                Ok(t) => {
+                    tray = Some(t);
+                    // Start at login, so printing works after a restart with
+                    // nobody having to remember the agent. Not for
+                    // development builds.
+                    if !cfg!(debug_assertions) {
+                        if let Err(e) = start_at_login() {
+                            log::warn!("Could not set PrintBridge to start at login: {:#}", e);
+                        }
+                    }
+                }
                 // Without the tray the agent could not be seen or quit.
                 Err(e) => fail(format!("Could not create the tray icon: {:#}", e)),
             },
@@ -121,6 +131,27 @@ fn main() {
             _ => {}
         }
     });
+}
+
+/// Register this program to start when the current user signs in.
+///
+/// Never for all users: the installer is per user, and the uninstaller only
+/// removes this user's entry. Left to itself the library writes the machine-wide
+/// registry key whenever it happens to run with administrator rights.
+fn start_at_login() -> anyhow::Result<()> {
+    let mut exe = std::env::current_exe()?;
+    // Resolve links on macOS only: on Windows this would add a `\\?\` prefix.
+    if cfg!(target_os = "macos") {
+        exe = exe.canonicalize()?;
+    }
+    auto_launch::AutoLaunchBuilder::new()
+        .set_app_name("PrintBridge")
+        .set_app_path(&exe.to_string_lossy())
+        .set_windows_enable_mode(auto_launch::WindowsEnableMode::CurrentUser)
+        .set_macos_launch_mode(auto_launch::MacOSLaunchMode::LaunchAgent)
+        .build()?
+        .enable()?;
+    Ok(())
 }
 
 fn fail(message: String) -> ! {

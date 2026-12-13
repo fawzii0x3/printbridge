@@ -1,6 +1,6 @@
 [package]
 name = "printbridge-agent"
-version = "2.1.0"
+version = "2.2.0"
 description = "PrintBridge desktop agent for local printing from web applications"
 authors = ["PrintBridge Contributors"]
 license = "MIT"
@@ -17,6 +17,9 @@ tauri-winres = "0.3"
 tray-icon = "0.27"
 tao = "0.38"
 png = "0.18"
+
+# Start at login
+auto-launch = "0.6"
 
 # Async runtime
 tokio = { version = "1.36", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "sync", "time"] }
