@@ -1,8 +1,19 @@
 use crate::models::*;
 use super::PrintEngine;
 use anyhow::{Result, Context};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// Resolve a Windows system executable by absolute path under `%SystemRoot%\System32`
+/// so a binary planted beside the agent or in the current working directory can
+/// never shadow it.
+pub(crate) fn system32_exe(relative: &str) -> PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    root.join("System32").join(relative)
+}
 
 #[cfg(windows)]
 use windows::{
@@ -104,47 +115,50 @@ impl WindowsPrintEngine {
         Ok(Self { sumatra_path })
     }
 
-    /// Find SumatraPDF executable
-    fn find_sumatra() -> Option<std::path::PathBuf> {
-        // Check bundled location first
-        if let Ok(exe_path) = std::env::current_exe() {
-            if let Some(exe_dir) = exe_path.parent() {
-                let bundled = exe_dir.join("SumatraPDF.exe");
-                if bundled.exists() {
-                    return Some(bundled);
-                }
-                // Also check binaries subfolder
-                let bundled = exe_dir.join("binaries").join("SumatraPDF.exe");
-                if bundled.exists() {
-                    return Some(bundled);
-                }
-            }
-        }
-
-        // Check common installation paths
+    /// Find SumatraPDF executable.
+    ///
+    /// Checks protected Program Files locations first, then a bundled copy
+    /// alongside the executable, and finally absolute entries on `PATH`
+    /// (never the current working directory, and without invoking `where`).
+    fn find_sumatra() -> Option<PathBuf> {
+        // Check common installation paths first so a file dropped beside a
+        // standalone agent binary (e.g. in Downloads) cannot shadow an
+        // installed SumatraPDF.
         let paths = [
             r"C:\Program Files\SumatraPDF\SumatraPDF.exe",
             r"C:\Program Files (x86)\SumatraPDF\SumatraPDF.exe",
         ];
 
         for path in paths {
-            let p = std::path::PathBuf::from(path);
-            if p.exists() {
+            let p = PathBuf::from(path);
+            if p.is_file() {
                 return Some(p);
             }
         }
 
-        // Check PATH
-        let mut where_cmd = Command::new("where");
-        where_cmd.arg("SumatraPDF.exe");
-        hide_window(&mut where_cmd);
-        if let Ok(output) = where_cmd.output() {
-            if output.status.success() {
-                if let Ok(path) = String::from_utf8(output.stdout) {
-                    let path = path.lines().next().unwrap_or("").trim();
-                    if !path.is_empty() {
-                        return Some(std::path::PathBuf::from(path));
-                    }
+        // Check bundled location
+        if let Ok(exe_path) = std::env::current_exe() {
+            if let Some(exe_dir) = exe_path.parent() {
+                let bundled = exe_dir.join("binaries").join("SumatraPDF.exe");
+                if bundled.is_file() {
+                    return Some(bundled);
+                }
+                let bundled = exe_dir.join("SumatraPDF.exe");
+                if bundled.is_file() {
+                    return Some(bundled);
+                }
+            }
+        }
+
+        // Check absolute PATH entries directly (never CWD, no `where.exe`).
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                if !dir.is_absolute() {
+                    continue;
+                }
+                let candidate = dir.join("SumatraPDF.exe");
+                if candidate.is_file() {
+                    return Some(candidate);
                 }
             }
         }
@@ -208,7 +222,7 @@ impl WindowsPrintEngine {
         }
 
         for _ in 0..options.copies.max(1) {
-            let mut cmd = Command::new("mspaint");
+            let mut cmd = Command::new(system32_exe("mspaint.exe"));
             cmd.args(["/pt", &path.to_string_lossy(), printer]);
             hide_window(&mut cmd);
 
@@ -253,7 +267,7 @@ impl PrintEngine for WindowsPrintEngine {
 
         // wmic is quick but no longer ships with current Windows 11 builds,
         // so a missing or failing wmic falls through to PowerShell.
-        let mut wmic = Command::new("wmic");
+        let mut wmic = Command::new(system32_exe(r"wbem\WMIC.exe"));
         wmic.args(["printer", "get", "name,default,printerstatus", "/format:csv"]);
         hide_window(&mut wmic);
 
@@ -274,7 +288,7 @@ impl PrintEngine for WindowsPrintEngine {
         }
 
         if printers.is_empty() {
-            let mut powershell = Command::new("powershell");
+            let mut powershell = Command::new(system32_exe(r"WindowsPowerShell\v1.0\powershell.exe"));
             powershell.args([
                 "-NoProfile",
                 "-NonInteractive",

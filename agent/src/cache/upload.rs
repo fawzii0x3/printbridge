@@ -3,16 +3,23 @@ use anyhow::{bail, Context, Result};
 use base64::Engine;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use tokio::fs::File;
+use tokio::fs::{File, OpenOptions};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
 /// Uploads a single connection may have in progress at once.
 const MAX_UPLOADS_PER_CONNECTION: usize = 8;
+/// Total uploads (in-progress + finished waiting to be printed) per connection.
+const MAX_RETAINED_UPLOADS_PER_CONNECTION: usize = 64;
+/// Total retained uploads across all connections.
+const MAX_TOTAL_UPLOADS: usize = 256;
 /// A connection may hold this many times `max_size` in uploads that have not
 /// been submitted for printing yet (the documents of a batch being built).
 const PENDING_BYTES_FACTOR: u64 = 8;
+/// Global cap across all connections (including claimed files waiting to print).
+const GLOBAL_BYTES_FACTOR: u64 = 16;
 
 /// Manages chunked file uploads from the SDK.
 ///
@@ -23,10 +30,13 @@ pub struct UploadManager {
     cache_dir: PathBuf,
     max_size: u64,
     uploads: Mutex<HashMap<(u64, String), UploadState>>,
+    /// Total bytes reserved on disk across all active, finished, and claimed
+    /// uploads until their files are actually deleted.
+    reserved_bytes: AtomicU64,
 }
 
 struct UploadState {
-    file: File,
+    file: Option<File>,
     path: PathBuf,
     content_type: Option<ContentType>,
     total_size: u64,
@@ -40,6 +50,7 @@ struct UploadState {
 pub struct FinishedUpload {
     pub path: PathBuf,
     pub content_type: Option<ContentType>,
+    pub size: u64,
 }
 
 fn valid_upload_id(id: &str) -> bool {
@@ -56,6 +67,45 @@ impl UploadManager {
             cache_dir,
             max_size,
             uploads: Mutex::new(HashMap::new()),
+            reserved_bytes: AtomicU64::new(0),
+        }
+    }
+
+    /// Release bytes from the global upload budget once a claimed file has been
+    /// deleted from disk.
+    pub fn release_bytes(&self, bytes: u64) {
+        let mut cur = self.reserved_bytes.load(Ordering::SeqCst);
+        loop {
+            let next = cur.saturating_sub(bytes);
+            match self.reserved_bytes.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => break,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    fn try_reserve_bytes(&self, bytes: u64) -> bool {
+        let global_limit = self.max_size.saturating_mul(GLOBAL_BYTES_FACTOR);
+        let mut cur = self.reserved_bytes.load(Ordering::SeqCst);
+        loop {
+            let next = cur.saturating_add(bytes);
+            if next > global_limit {
+                return false;
+            }
+            match self.reserved_bytes.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return true,
+                Err(actual) => cur = actual,
+            }
         }
     }
 
@@ -83,12 +133,14 @@ impl UploadManager {
         }
 
         // Only the extension of the client's file name is used, and only when
-        // it maps to a known document type.
+        // it maps to a known renderable document type. Raw types must come from
+        // the print request itself, never from an untrusted filename.
         let content_type = content_type.or_else(|| {
             Path::new(filename)
                 .extension()
                 .and_then(|e| e.to_str())
                 .and_then(ContentType::from_extension)
+                .filter(|c| !c.is_raw())
         });
         let extension = content_type.map(|c| c.extension()).unwrap_or("upload");
         let path = self
@@ -100,23 +152,40 @@ impl UploadManager {
         if uploads.contains_key(&key) {
             bail!("Upload ID already in use: {}", upload_id);
         }
+        if uploads.len() >= MAX_TOTAL_UPLOADS {
+            bail!("Too many uploads queued across connections; try again later");
+        }
         let mine = || uploads.iter().filter(|((c, _), _)| *c == conn).map(|(_, s)| s);
         if mine().filter(|s| s.received < s.total_size).count() >= MAX_UPLOADS_PER_CONNECTION {
             bail!("Too many uploads in progress");
         }
+        if mine().count() >= MAX_RETAINED_UPLOADS_PER_CONNECTION {
+            bail!("Too many uploads waiting to be printed; print them first");
+        }
         let waiting: u64 = mine().map(|s| s.total_size).sum();
-        if waiting + total_size > self.max_size.saturating_mul(PENDING_BYTES_FACTOR) {
+        if waiting.saturating_add(total_size) > self.max_size.saturating_mul(PENDING_BYTES_FACTOR) {
             bail!("Too much uploaded data is waiting to be printed; print it first");
         }
+        if !self.try_reserve_bytes(total_size) {
+            bail!("Agent upload cache is full; wait for pending jobs to finish");
+        }
 
-        let file = File::create(&path)
-            .await
-            .context("Failed to create upload file")?;
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let file = match opts.open(&path).await {
+            Ok(f) => f,
+            Err(e) => {
+                self.release_bytes(total_size);
+                return Err(e).context("Failed to create upload file");
+            }
+        };
 
         uploads.insert(
             key,
             UploadState {
-                file,
+                file: Some(file),
                 path,
                 content_type,
                 total_size,
@@ -164,15 +233,18 @@ impl UploadManager {
 
         let write_result = match problem {
             Some(p) => Err(anyhow::anyhow!(p)),
-            None => state
-                .file
-                .write_all(&decoded)
-                .await
-                .context("Failed to write chunk"),
+            None => match state.file.as_mut() {
+                Some(file) => file
+                    .write_all(&decoded)
+                    .await
+                    .context("Failed to write chunk"),
+                None => Err(anyhow::anyhow!("Upload is already complete")),
+            },
         };
 
         if let Err(e) = write_result {
             if let Some(state) = uploads.remove(&key) {
+                self.release_bytes(state.total_size);
                 discard(state).await;
             }
             return Err(e);
@@ -180,11 +252,27 @@ impl UploadManager {
 
         state.received += decoded.len() as u64;
         state.next_chunk += 1;
+
+        // Flush and close the file descriptor as soon as the last byte arrives
+        // so finished uploads waiting in a batch do not hold open descriptors.
+        if state.received == state.total_size {
+            if let Some(mut file) = state.file.take() {
+                if let Err(e) = file.flush().await {
+                    if let Some(state) = uploads.remove(&key) {
+                        self.release_bytes(state.total_size);
+                        discard(state).await;
+                    }
+                    return Err(e).context("Failed to flush upload file");
+                }
+            }
+        }
+
         Ok((state.received, state.total_size))
     }
 
     /// Hand a fully received upload over for printing. The caller owns the
-    /// file from here on and is responsible for deleting it.
+    /// file from here on and must call `release_bytes(finished.size)` after
+    /// deleting it.
     pub async fn finish_upload(&self, conn: u64, upload_id: &str) -> Result<FinishedUpload> {
         let key = (conn, upload_id.to_string());
         let mut uploads = self.uploads.lock().await;
@@ -201,13 +289,15 @@ impl UploadManager {
         }
 
         let mut state = uploads.remove(&key).expect("checked above");
-        state.file.flush().await?;
-        drop(state.file);
+        if let Some(mut file) = state.file.take() {
+            file.flush().await?;
+        }
 
         log::info!("Completed upload {} ({} bytes)", upload_id, state.received);
         Ok(FinishedUpload {
             path: state.path,
             content_type: state.content_type,
+            size: state.total_size,
         })
     }
 
@@ -219,6 +309,7 @@ impl UploadManager {
             .await
             .remove(&(conn, upload_id.to_string()));
         if let Some(state) = state {
+            self.release_bytes(state.total_size);
             discard(state).await;
             log::info!("Cancelled upload {}", upload_id);
         }
@@ -232,6 +323,7 @@ impl UploadManager {
             keys.into_iter().filter_map(|k| uploads.remove(&k)).collect()
         };
         for state in stale {
+            self.release_bytes(state.total_size);
             discard(state).await;
         }
     }
@@ -257,6 +349,7 @@ impl UploadManager {
         };
         let count = stale.len() as u32;
         for state in stale {
+            self.release_bytes(state.total_size);
             discard(state).await;
         }
         count

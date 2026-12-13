@@ -22,6 +22,16 @@ type ResolvedOptions = Required<Omit<PrintBridgeOptions, 'WebSocket'>> & {
   WebSocket?: WebSocketConstructor;
 };
 
+function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return (
+    normalized === '127.0.0.1' ||
+    normalized === '::1' ||
+    normalized === 'localhost' ||
+    normalized.startsWith('127.')
+  );
+}
+
 /**
  * WebSocket connection manager.
  *
@@ -41,9 +51,11 @@ export class Connection extends Emitter<ConnectionEvents> {
 
   constructor(options: PrintBridgeOptions = {}) {
     super();
+    const host = options.host ?? '127.0.0.1';
     this.options = {
-      host: options.host ?? '127.0.0.1',
+      host,
       port: options.port ?? 9718,
+      secure: options.secure ?? !isLoopbackHost(host),
       reconnect: options.reconnect ?? true,
       reconnectInterval: options.reconnectInterval ?? 3000,
       maxReconnectAttempts: options.maxReconnectAttempts ?? 10,
@@ -56,10 +68,11 @@ export class Connection extends Emitter<ConnectionEvents> {
 
   /** The agent's address, without the auth token. */
   get url(): string {
+    const scheme = this.options.secure ? 'wss' : 'ws';
     const host = this.options.host.includes(':') && !this.options.host.startsWith('[')
       ? `[${this.options.host}]`
       : this.options.host;
-    return `ws://${host}:${this.options.port}`;
+    return `${scheme}://${host}:${this.options.port}`;
   }
 
   /** Connect to the agent. Concurrent calls share one attempt. */

@@ -147,7 +147,18 @@ impl PrintEngine for CupsPrintEngine {
     fn print_document(&self, path: &Path, printer: &str, options: &PrintOptions) -> Result<()> {
         check_printer_name(printer)?;
         let mut cmd = cups_command("lp");
-        cmd.args(lp_arguments(printer, options)).arg("--").arg(path);
+        cmd.args(lp_arguments(printer, options));
+        // Fix the document MIME type so CUPS cannot auto-sniff mislabelled
+        // bytes (e.g. printer escape sequences) as raw passthrough.
+        if let Some(ct) = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .and_then(ContentType::from_extension)
+            .filter(|c| !c.is_raw())
+        {
+            cmd.args(["-o", &format!("document-format={}", ct.mime())]);
+        }
+        cmd.arg("--").arg(path);
         run(cmd, "lp").map(|_| ())
     }
 

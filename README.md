@@ -35,10 +35,10 @@ cargo run --example mock_agent -- --allow-http
 npm install @fawzii0x3/printbridge
 ```
 
-or from a CDN, which defines a global `PrintBridge` namespace:
+or from a CDN (pin a specific version and add a Subresource Integrity `integrity` hash in production), which defines a global `PrintBridge` namespace:
 
 ```html
-<script src="https://unpkg.com/@fawzii0x3/printbridge"></script>
+<script src="https://unpkg.com/@fawzii0x3/printbridge@2.0.1/dist/index.global.js" crossorigin="anonymous"></script>
 <script>
   const bridge = new PrintBridge.PrintBridge();
 </script>
@@ -138,6 +138,7 @@ Everything the SDK throws is a `PrintBridgeError` with a `code`:
 const bridge = new PrintBridge({
   host: '127.0.0.1', // default
   port: 9718, // default
+  secure: undefined, // default: false for loopback, true (wss://) for remote hosts
   authToken: undefined, // must match the agent's security.authToken
   reconnect: true, // reconnect after an established connection drops
   reconnectInterval: 3000,
@@ -180,7 +181,7 @@ The agent reads `config.json` from the user's config directory (`%APPDATA%\Print
 | Setting | What it does |
 |---------|--------------|
 | `allowedOrigins` | Web origins that may connect. Exact origins, one `*` for subdomains or a port, or `"*"` for any site (not recommended). |
-| `authToken` | If set, clients must pass it as `authToken`. Required to listen on anything but loopback. |
+| `authToken` | If set, clients must pass it as `authToken`. Required (minimum 16 characters) to listen on anything but loopback. |
 | `httpsOnly` | Only download documents over HTTPS, redirects included. |
 | `blockPrivateHosts` | Refuse downloads from `localhost`, loopback, private, link-local (cloud metadata) and other internal addresses, including via redirects and host names that resolve to such addresses. While on, the agent connects directly and ignores `HTTP(S)_PROXY`. Default `true`; set `false` only to print from an internal server or through a proxy. |
 | `allowedUrlHosts` | Restrict downloads to these hosts (`"api.example.com"`, `"*.example.com"`). `null` allows any host. |
@@ -190,7 +191,7 @@ The agent reads `config.json` from the user's config directory (`%APPDATA%\Print
 The agent prints whatever an allowed web app asks it to and downloads the URLs that app names, so the origin allow-list is the security boundary:
 
 - only listed origins can connect; everything else gets HTTP 403 at the WebSocket handshake;
-- the agent listens on loopback only, and refuses to start on another interface without an `authToken`;
+- the agent listens on loopback only, and refuses to start on another interface without a strong `authToken` (at least 16 characters). Because the agent speaks plaintext `ws://`, any non-loopback deployment must sit behind a TLS-terminating reverse proxy (`wss://`) so tokens, documents, and download headers are never sent in cleartext;
 - clients can only print `http(s)` URLs, never local files;
 - downloads and uploads are stored under generated names and deleted after printing;
 - a client can cancel only its own jobs and use only its own uploads.

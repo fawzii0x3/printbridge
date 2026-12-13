@@ -109,6 +109,21 @@ impl ContentType {
         }
     }
 
+    pub fn mime(&self) -> &'static str {
+        match self {
+            Self::Pdf => "application/pdf",
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Gif => "image/gif",
+            Self::Bmp => "image/bmp",
+            Self::Tiff => "image/tiff",
+            Self::EscPos => "application/x-escpos",
+            Self::Zpl => "application/x-zpl",
+            Self::Epl => "application/x-epl",
+            Self::Raw => "application/octet-stream",
+        }
+    }
+
     pub fn is_raw(&self) -> bool {
         matches!(self, Self::EscPos | Self::Zpl | Self::Epl | Self::Raw)
     }
@@ -278,7 +293,16 @@ impl PrintJob {
         self.updated_at = Timestamp::now();
     }
 
-    pub fn set_error(&mut self, error: String) {
+    pub fn set_error(&mut self, mut error: String) {
+        const MAX_ERROR_BYTES: usize = 1024;
+        if error.len() > MAX_ERROR_BYTES {
+            let mut end = MAX_ERROR_BYTES;
+            while !error.is_char_boundary(end) {
+                end -= 1;
+            }
+            error.truncate(end);
+            error.push('…');
+        }
         self.error = Some(error);
         self.status = JobStatus::Failed;
         self.updated_at = Timestamp::now();

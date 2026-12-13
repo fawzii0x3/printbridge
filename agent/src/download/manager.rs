@@ -9,8 +9,40 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::fs::File;
+use tokio::fs::OpenOptions;
 use tokio::io::AsyncWriteExt;
+
+/// Maximum number of HTTP redirects followed for a single download.
+const MAX_REDIRECTS: usize = 5;
+
+/// Request headers that callers must not override (routing / hop-by-hop).
+const FORBIDDEN_HEADERS: &[&str] = &[
+    "host",
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "content-length",
+];
+
+fn is_forbidden_header(name: &str) -> bool {
+    FORBIDDEN_HEADERS
+        .iter()
+        .any(|h| name.trim().eq_ignore_ascii_case(h))
+}
+
+fn same_origin(a: &Url, b: &Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str()
+            .zip(b.host_str())
+            .map(|(x, y)| x.eq_ignore_ascii_case(y))
+            .unwrap_or(false)
+        && a.port_or_known_default() == b.port_or_known_default()
+}
 
 /// Download manager for fetching documents
 pub struct DownloadManager {
@@ -40,8 +72,15 @@ impl Resolve for PublicOnlyResolver {
                 .filter(|a| !crate::config::is_internal_ip(a.ip()))
                 .collect();
             if addrs.is_empty() {
+                // Log the reason locally, but return a generic lookup error so
+                // clients cannot distinguish existing internal DNS names from
+                // names that do not exist.
+                log::warn!(
+                    "Blocked download to {:?}: resolves only to internal addresses",
+                    name.as_str()
+                );
                 let refused: Box<dyn std::error::Error + Send + Sync> =
-                    format!("Internal address is not allowed: {} resolves only to internal addresses", name.as_str()).into();
+                    "Could not resolve host".into();
                 return Err(refused);
             }
             Ok(Box::new(addrs.into_iter()) as Addrs)
@@ -98,7 +137,6 @@ fn loggable(url: &Url) -> String {
 
 impl DownloadManager {
     pub fn new(cache_dir: PathBuf, settings: Arc<Settings>) -> Result<Self> {
-        let redirect_settings = settings.clone();
         let mut builder = Client::builder();
         if settings.security.block_private_hosts {
             // Through a proxy, the proxy resolves the target and the check
@@ -112,20 +150,21 @@ impl DownloadManager {
             .user_agent(concat!("PrintBridge/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(300))
-            // A redirect must not be a way around httpsOnly or the host list.
-            .redirect(redirect::Policy::custom(move |attempt| {
-                if attempt.previous().len() >= 5 {
-                    return attempt.error("too many redirects");
-                }
-                match check_url(&redirect_settings, attempt.url()) {
-                    Ok(()) => attempt.follow(),
-                    Err(reason) => attempt.error(format!("redirect refused: {}", reason)),
-                }
-            }))
+            // Never send Referer on redirects (document URLs can carry tokens).
+            .referer(false)
+            // Redirects are followed manually in `download` so every hop is
+            // checked against `check_url` and caller headers are only sent to
+            // the original origin.
+            .redirect(redirect::Policy::none())
             .build()
             .context("Failed to create HTTP client")?;
 
         std::fs::create_dir_all(&cache_dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&cache_dir, std::fs::Permissions::from_mode(0o700));
+        }
 
         Ok(Self {
             client,
@@ -146,24 +185,63 @@ impl DownloadManager {
         headers: Option<&HashMap<String, String>>,
         hint: Option<ContentType>,
     ) -> Result<Downloaded> {
-        let url = Url::parse(url).context("Invalid URL")?;
-        check_url(&self.settings, &url).map_err(|e| anyhow::anyhow!(e))?;
+        let initial_url = Url::parse(url).context("Invalid URL")?;
+        check_url(&self.settings, &initial_url).map_err(|e| anyhow::anyhow!(e))?;
         let max_size = self.settings.security.max_download_size;
 
-        log::info!("Downloading: {}", loggable(&url));
-
-        let mut request = self.client.get(url.clone());
         if let Some(hdrs) = headers {
-            for (key, value) in hdrs {
-                request = request.header(key, value);
+            for key in hdrs.keys() {
+                if is_forbidden_header(key) {
+                    bail!("Header {:?} is not allowed in download requests", key);
+                }
             }
         }
 
-        // reqwest errors can embed the full URL, including query-string tokens.
-        let response = request
-            .send()
-            .await
-            .map_err(|e| anyhow::anyhow!("Download request failed: {}", request_error(e)))?;
+        log::info!("Downloading: {}", loggable(&initial_url));
+
+        let mut current_url = initial_url.clone();
+        let mut redirects = 0usize;
+        let response = loop {
+            let mut request = self.client.get(current_url.clone());
+            // Only send caller-supplied headers (which may carry API keys or
+            // tokens) to the original origin, never across cross-origin redirects.
+            if same_origin(&initial_url, &current_url) {
+                if let Some(hdrs) = headers {
+                    for (key, value) in hdrs {
+                        request = request.header(key, value);
+                    }
+                }
+            }
+
+            // reqwest errors can embed the full URL, including query-string tokens.
+            let response = request
+                .send()
+                .await
+                .map_err(|e| anyhow::anyhow!("Download request failed: {}", request_error(e)))?;
+
+            let status = response.status();
+            if status.is_redirection() {
+                let Some(location) = response
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                else {
+                    break response;
+                };
+                if redirects >= MAX_REDIRECTS {
+                    bail!("Download request failed: too many redirects");
+                }
+                let next_url = current_url
+                    .join(location)
+                    .context("Download request failed: invalid redirect URL")?;
+                check_url(&self.settings, &next_url)
+                    .map_err(|reason| anyhow::anyhow!("Download request failed: redirect refused: {}", reason))?;
+                current_url = next_url;
+                redirects += 1;
+                continue;
+            }
+            break response;
+        };
 
         let status = response.status();
         if !status.is_success() {
@@ -175,13 +253,14 @@ impl DownloadManager {
             }
         }
 
+        // Only the client's request (`hint`) may select raw printer passthrough;
+        // response headers and filenames are untrusted and must not enable raw mode.
         let header_type = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .and_then(ContentType::from_mime)
-            // octet-stream says nothing about the document; keep looking.
-            .filter(|c| *c != ContentType::Raw);
+            .filter(|c| !c.is_raw());
 
         let disposition_name = response
             .headers()
@@ -190,10 +269,11 @@ impl DownloadManager {
             .and_then(filename_from_disposition);
         let name_type = disposition_name
             .as_deref()
-            .or_else(|| response.url().path_segments().and_then(|mut s| s.next_back()))
+            .or_else(|| current_url.path_segments().and_then(|mut s| s.next_back()))
             .and_then(|name| Path::new(name).extension())
             .and_then(|e| e.to_str())
-            .and_then(ContentType::from_extension);
+            .and_then(ContentType::from_extension)
+            .filter(|c| !c.is_raw());
 
         let mut content_type = hint.or(header_type).or(name_type);
 
@@ -218,7 +298,7 @@ impl DownloadManager {
             return Err(e).context("Failed to store download");
         }
 
-        log::info!("Downloaded {} bytes from {}", size, loggable(&url));
+        log::info!("Downloaded {} bytes from {}", size, loggable(&initial_url));
         Ok(Downloaded {
             path,
             content_type,
@@ -233,7 +313,12 @@ impl DownloadManager {
         max_size: u64,
         content_type: &mut Option<ContentType>,
     ) -> Result<u64> {
-        let mut file = File::create(path)
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut file = opts
+            .open(path)
             .await
             .context("Failed to create download file")?;
         let mut stream = response.bytes_stream();
@@ -407,14 +492,14 @@ mod tests {
             Ok(addrs) => panic!("resolved to {:?}", addrs.collect::<Vec<_>>()),
             Err(e) => e,
         };
-        assert!(err.to_string().contains("Internal address"), "{}", err);
+        assert_eq!(err.to_string(), "Could not resolve host");
     }
 
     #[tokio::test]
-    async fn a_name_resolving_to_an_internal_address_is_refused_with_a_clear_error() {
+    async fn a_name_resolving_to_an_internal_address_is_refused_without_leaking_dns() {
         // The name check in check_url would stop "localhost" first, so go
         // straight to the client to see that it consults the resolver and
-        // that the reason reaches the error message.
+        // returns a generic lookup error without revealing internal DNS names.
         let client = Client::builder()
             .dns_resolver(Arc::new(PublicOnlyResolver))
             .no_proxy()
@@ -422,7 +507,8 @@ mod tests {
             .unwrap();
         let err = client.get("http://localhost:1/a.pdf").send().await.unwrap_err();
         let message = request_error(err);
-        assert!(message.contains("Internal address"), "{}", message);
+        assert!(message.contains("Could not resolve host"), "{}", message);
+        assert!(!message.contains("Internal address"), "{}", message);
         assert!(!message.contains("a.pdf"), "{}", message);
     }
 

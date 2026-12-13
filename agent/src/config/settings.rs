@@ -188,6 +188,13 @@ impl Settings {
             fs::create_dir_all(&dir)?;
         }
 
+        // Keep cached documents private to the user on shared systems.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+        }
+
         Ok(dir)
     }
 
@@ -211,6 +218,13 @@ impl Settings {
             fs::create_dir_all(&dir)?;
         }
 
+        // Keep cached documents private to the user on shared systems.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+        }
+
         Ok(dir)
     }
 
@@ -220,7 +234,18 @@ impl Settings {
 
         if path.exists() {
             let content = fs::read_to_string(&path)?;
-            let settings: Settings = serde_json::from_str(&content)?;
+            let mut settings: Settings = serde_json::from_str(&content)?;
+            // Treat an empty or whitespace-only token as unset so it can never
+            // satisfy authentication or the non-loopback bind check.
+            if settings
+                .security
+                .auth_token
+                .as_deref()
+                .map(|t| t.trim().is_empty())
+                .unwrap_or(false)
+            {
+                settings.security.auth_token = None;
+            }
             Ok(settings)
         } else {
             // Create default settings file
@@ -292,9 +317,18 @@ impl Settings {
         is_internal_host(host)
     }
 
+    /// Configured auth token, or `None` if unset or blank.
+    pub fn effective_auth_token(&self) -> Option<&str> {
+        self.security
+            .auth_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+    }
+
     /// Check if auth token matches
     pub fn check_auth(&self, token: Option<&str>) -> bool {
-        match &self.security.auth_token {
+        match self.effective_auth_token() {
             Some(expected) => token
                 .map(|t| constant_time_eq(t.as_bytes(), expected.as_bytes()))
                 .unwrap_or(false),
@@ -314,7 +348,7 @@ impl Settings {
                 return Err(403);
             }
         }
-        if self.security.auth_token.is_some() {
+        if self.effective_auth_token().is_some() {
             let token = query.and_then(|q| {
                 q.split('&')
                     .find_map(|pair| pair.strip_prefix("token="))
@@ -407,6 +441,9 @@ pub(crate) fn is_internal_ip(ip: std::net::IpAddr) -> bool {
             if seg[..6] == [0x64, 0xff9b, 0, 0, 0, 0] && is_internal_v4(embedded(seg[6], seg[7])) {
                 return true;
             }
+            if seg[..3] == [0x64, 0xff9b, 0x0001] {
+                return true; // RFC 8215 local-use NAT64 (64:ff9b:1::/48)
+            }
             if seg[0] == 0x2002 && is_internal_v4(embedded(seg[1], seg[2])) {
                 return true;
             }
@@ -414,8 +451,10 @@ pub(crate) fn is_internal_ip(ip: std::net::IpAddr) -> bool {
             ip.is_loopback()
                 || ip.is_unspecified()
                 || ip.is_multicast()
-                || (first & 0xfe00) == 0xfc00 // unique local
-                || (first & 0xffc0) == 0xfe80 // link local
+                || (first & 0xfe00) == 0xfc00 // unique local (fc00::/7)
+                || (first & 0xffc0) == 0xfe80 // link local (fe80::/10)
+                || (first & 0xffc0) == 0xfec0 // deprecated site-local (fec0::/10)
+                || (seg[0] == 0x2001 && seg[1] == 0x0db8) // documentation (2001:db8::/32)
         }
     }
 }
@@ -428,7 +467,13 @@ fn is_internal_v4(ip: std::net::Ipv4Addr) -> bool {
         || ip.is_unspecified()
         || ip.is_broadcast()
         || ip.is_multicast()
-        || (o[0] == 100 && (64..128).contains(&o[1])) // CGNAT
+        || (o[0] == 100 && (64..128).contains(&o[1])) // CGNAT (100.64.0.0/10)
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0) // IETF protocol assignments (192.0.0.0/24)
+        || (o[0] == 192 && o[1] == 0 && o[2] == 2) // TEST-NET-1 (192.0.2.0/24)
+        || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // benchmarking (198.18.0.0/15)
+        || (o[0] == 198 && o[1] == 51 && o[2] == 100) // TEST-NET-2 (198.51.100.0/24)
+        || (o[0] == 203 && o[1] == 0 && o[2] == 113) // TEST-NET-3 (203.0.113.0/24)
+        || o[0] >= 240 // reserved (240.0.0.0/4)
         || o[0] == 0
 }
 

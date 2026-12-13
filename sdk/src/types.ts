@@ -27,6 +27,12 @@ export interface PrintBridgeOptions {
   host?: string;
   /** Port to connect to (default: 9718) */
   port?: number;
+  /**
+   * Use `wss://` instead of `ws://`. Defaults to `false` for loopback hosts
+   * (`127.0.0.1`, `::1`, `localhost`) and `true` for all other hosts so auth
+   * tokens and documents are not sent over plaintext networks by accident.
+   */
+  secure?: boolean;
   /** Auto-reconnect on disconnect (default: true) */
   reconnect?: boolean;
   /** Reconnect interval in ms (default: 3000) */

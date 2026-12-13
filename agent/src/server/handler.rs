@@ -12,14 +12,25 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::Semaphore;
 
 /// Channel a connection's replies and pushed events are written to.
 pub type Outbound = UnboundedSender<AgentMessage>;
 
 /// Largest number of documents in one batch.
 pub const MAX_BATCH_SIZE: usize = 5000;
+/// Maximum length of a document URL in bytes.
+const MAX_URL_LEN: usize = 8192;
 /// Finished jobs kept for status lookups before the oldest are dropped.
 const MAX_RETAINED_JOBS: usize = 2000;
+/// Active (unfinished) single jobs per connection and globally.
+const MAX_ACTIVE_JOBS_PER_CONN: usize = 64;
+const MAX_ACTIVE_JOBS_GLOBAL: usize = 256;
+/// Active batches per connection and globally.
+const MAX_ACTIVE_BATCHES_PER_CONN: usize = 8;
+const MAX_ACTIVE_BATCHES_GLOBAL: usize = 32;
+/// Concurrent download/print executions across all jobs.
+const MAX_CONCURRENT_EXECUTIONS: usize = 8;
 /// How long a printer listing is reused. Listing shells out on Windows.
 const PRINTER_CACHE_TTL: Duration = Duration::from_secs(5);
 const MAX_RETRIES: u32 = 10;
@@ -29,6 +40,9 @@ struct JobEntry {
     job: PrintJob,
     conn: u64,
     cancel: Arc<AtomicBool>,
+    /// True only once the owning task has finished (including any retries),
+    /// so eviction never removes a job whose task is still running.
+    done: bool,
 }
 
 struct BatchEntry {
@@ -43,8 +57,11 @@ enum Source {
     },
     /// Inline payload for raw printing.
     Data(Arc<Vec<u8>>),
-    /// A finished upload in the cache directory.
-    File(PathBuf),
+    /// A finished upload in the cache directory, with its reserved byte count.
+    File {
+        path: PathBuf,
+        size: u64,
+    },
 }
 
 /// A validated job, ready to run.
@@ -92,6 +109,7 @@ struct Inner {
     jobs: Mutex<HashMap<String, JobEntry>>,
     batches: Mutex<HashMap<(u64, String), BatchEntry>>,
     printer_cache: Mutex<Option<(Instant, Vec<PrinterInfo>)>>,
+    execution_slots: Semaphore,
     start_time: Instant,
 }
 
@@ -116,6 +134,7 @@ impl MessageHandler {
                 jobs: Mutex::new(HashMap::new()),
                 batches: Mutex::new(HashMap::new()),
                 printer_cache: Mutex::new(None),
+                execution_slots: Semaphore::new(MAX_CONCURRENT_EXECUTIONS),
                 start_time: Instant::now(),
             }),
         })
@@ -325,6 +344,12 @@ impl Inner {
             .map_err(|e| reject(error_codes::INVALID_REQUEST, e))?;
 
         if let Some(url) = &request.url {
+            if url.len() > MAX_URL_LEN {
+                return Err(reject(
+                    error_codes::INVALID_REQUEST,
+                    format!("URL exceeds the {} byte limit", MAX_URL_LEN),
+                ));
+            }
             // file:// and friends would let a web page print any local file.
             let lower = url.trim_start().to_ascii_lowercase();
             if !lower.starts_with("https://") && !lower.starts_with("http://") {
@@ -377,11 +402,16 @@ impl Inner {
                 .finish_upload(conn, &upload_id)
                 .await
                 .map_err(|e| reject(error_codes::UPLOAD_FAILED, e.to_string()))?;
-            content_type = content_type.or(upload.content_type);
+            let upload_type = upload.content_type.filter(|c| is_raw || !c.is_raw());
+            content_type = content_type.or(upload_type);
             if content_type.is_none() {
                 content_type = sniff_content_type(&upload.path).await;
             }
-            Source::File(self.with_matching_extension(upload.path, content_type).await)
+            let path = self.with_matching_extension(upload.path, content_type).await;
+            Source::File {
+                path,
+                size: upload.size,
+            }
         };
 
         Ok(Prepared {
@@ -397,6 +427,33 @@ impl Inner {
     // Job store
     // ------------------------------------------------------------------
 
+    fn check_job_capacity(&self, conn: u64) -> Result<(), Rejection> {
+        let jobs = self.jobs.lock().unwrap();
+        let mut active_global = 0usize;
+        let mut active_conn = 0usize;
+        for entry in jobs.values() {
+            if !entry.done {
+                active_global += 1;
+                if entry.conn == conn {
+                    active_conn += 1;
+                }
+            }
+        }
+        if active_conn >= MAX_ACTIVE_JOBS_PER_CONN {
+            return Err(reject(
+                error_codes::INVALID_REQUEST,
+                "Too many active print jobs on this connection",
+            ));
+        }
+        if active_global >= MAX_ACTIVE_JOBS_GLOBAL {
+            return Err(reject(
+                error_codes::INVALID_REQUEST,
+                "Agent job queue is full; try again later",
+            ));
+        }
+        Ok(())
+    }
+
     fn insert_job(&self, job: PrintJob, conn: u64) -> Arc<AtomicBool> {
         let cancel = Arc::new(AtomicBool::new(false));
         let mut jobs = self.jobs.lock().unwrap();
@@ -404,7 +461,7 @@ impl Inner {
         if jobs.len() >= MAX_RETAINED_JOBS {
             let mut finished: Vec<(String, jiff::Timestamp)> = jobs
                 .iter()
-                .filter(|(_, e)| e.job.status.is_terminal())
+                .filter(|(_, e)| e.done)
                 .map(|(id, e)| (id.clone(), e.job.updated_at))
                 .collect();
             finished.sort_by_key(|(_, at)| *at);
@@ -419,9 +476,16 @@ impl Inner {
                 job,
                 conn,
                 cancel: cancel.clone(),
+                done: false,
             },
         );
         cancel
+    }
+
+    fn mark_job_done(&self, job_id: &str) {
+        if let Some(entry) = self.jobs.lock().unwrap().get_mut(job_id) {
+            entry.done = true;
+        }
     }
 
     /// Apply `change` unless the job already reached a final state (for
@@ -447,6 +511,11 @@ impl Inner {
         is_raw: bool,
         out: &Outbound,
     ) {
+        if let Err((code, message)) = self.check_job_capacity(conn) {
+            let _ = out.send(AgentMessage::error(id, code, &message));
+            return;
+        }
+
         let prepared = match self.prepare(conn, request, is_raw).await {
             Ok(p) => p,
             Err((code, message)) => {
@@ -478,6 +547,7 @@ impl Inner {
         tokio::spawn(async move {
             let events = Some((&out, id.as_str()));
             let job = self.run_job(&job_id, &prepared, &cancel, events).await;
+            self.mark_job_done(&job_id);
             self.discard_source(&prepared.source).await;
 
             let message = match job.status {
@@ -506,13 +576,27 @@ impl Inner {
         cancel: &AtomicBool,
         events: Option<(&Outbound, &str)>,
     ) -> PrintJob {
+        let _permit = self.execution_slots.acquire().await;
         let result = self.execute(job_id, prepared, cancel, events).await;
-        let job = self.update_job(job_id, |job| match result {
+        let job = self.update_job(job_id, |job| match &result {
             Ok(true) => job.set_status(JobStatus::Completed),
             Ok(false) => job.set_status(JobStatus::Cancelled),
             Err(e) => job.set_error(e.to_string()),
         });
-        job.expect("job is stored while it runs")
+        job.unwrap_or_else(|| {
+            let mut fallback = PrintJob::new(
+                prepared.printer.as_deref().unwrap_or_default(),
+                prepared.content_type,
+                prepared.options.clone(),
+            );
+            fallback.id = job_id.to_string();
+            match result {
+                Ok(true) => fallback.set_status(JobStatus::Completed),
+                Ok(false) => fallback.set_status(JobStatus::Cancelled),
+                Err(e) => fallback.set_error(e.to_string()),
+            }
+            fallback
+        })
     }
 
     /// Download (if needed) and print. `Ok(false)` means cancelled.
@@ -554,8 +638,10 @@ impl Inner {
                 downloaded = Some(d.path.clone());
                 Some(d.path)
             }
-            Source::File(path) => {
-                content_type = content_type.or_else(|| detect_content_type(path));
+            Source::File { path, .. } => {
+                content_type = content_type.or_else(|| {
+                    detect_content_type(path).filter(|c| prepared.is_raw || !c.is_raw())
+                });
                 Some(path.clone())
             }
             Source::Data(_) => None,
@@ -584,7 +670,15 @@ impl Inner {
             return Ok(false);
         }
 
-        let raw = prepared.is_raw || content_type.map(|c| c.is_raw()).unwrap_or(false);
+        // Only the client's request (`printRaw` or an explicit raw contentType
+        // on the request) may select raw printer passthrough.
+        let raw = prepared.is_raw;
+        if !raw && content_type.map(|c| c.is_raw()).unwrap_or(false) {
+            anyhow::bail!(
+                "{}: raw content types require printRaw or an explicit raw contentType",
+                error_codes::UNSUPPORTED_FORMAT
+            );
+        }
         if !raw && content_type.is_none() {
             anyhow::bail!(
                 "{}: could not determine the document type; set contentType",
@@ -644,8 +738,9 @@ impl Inner {
 
     /// Delete an uploaded file once its job (and any retries) are over.
     async fn discard_source(&self, source: &Source) {
-        if let Source::File(path) = source {
+        if let Source::File { path, size } = source {
             let _ = self.download_manager.delete(path).await;
+            self.upload_manager.release_bytes(*size);
         }
     }
 
@@ -694,7 +789,10 @@ impl Inner {
             let _ = out.send(AgentMessage::error(id.clone(), code, &message));
         };
 
-        if batch_id.is_empty() || batch_id.len() > 128 {
+        if batch_id.is_empty()
+            || batch_id.len() > 128
+            || batch_id.chars().any(|c| c.is_control())
+        {
             return fail(error_codes::INVALID_REQUEST, "Invalid batch ID".into());
         }
         if total == 0 {
@@ -723,6 +821,21 @@ impl Inner {
                 return fail(
                     error_codes::INVALID_REQUEST,
                     format!("Batch ID already in use: {}", batch_id),
+                );
+            }
+            let conn_batches = batches.keys().filter(|(c, _)| *c == conn).count();
+            if conn_batches >= MAX_ACTIVE_BATCHES_PER_CONN {
+                drop(batches);
+                return fail(
+                    error_codes::INVALID_REQUEST,
+                    "Too many active batches on this connection".into(),
+                );
+            }
+            if batches.len() >= MAX_ACTIVE_BATCHES_GLOBAL {
+                drop(batches);
+                return fail(
+                    error_codes::INVALID_REQUEST,
+                    "Too many active batches; try again later".into(),
                 );
             }
             batches.insert(key.clone(), BatchEntry { cancel: cancel.clone() });
@@ -766,7 +879,7 @@ impl Inner {
                 .await;
             self.batches.lock().unwrap().remove(&key);
             log::info!(
-                "Batch {} finished: {} completed, {} failed, {} cancelled of {}",
+                "Batch {:?} finished: {} completed, {} failed, {} cancelled of {}",
                 result.batch_id,
                 result.completed,
                 result.failed,
@@ -902,6 +1015,7 @@ impl Inner {
             }
         }
 
+        self.mark_job_done(&job_id);
         self.discard_source(&prepared.source).await;
         Ok(job)
     }

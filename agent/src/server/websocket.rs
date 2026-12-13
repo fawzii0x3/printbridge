@@ -3,9 +3,11 @@ use crate::protocol::{error_codes, AgentMessage, ClientMessage, PROTOCOL_VERSION
 use crate::server::MessageHandler;
 use anyhow::{bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
-use std::net::SocketAddr;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, mpsc, Semaphore};
 use tokio_tungstenite::{
@@ -23,6 +25,56 @@ const MAX_CONNECTIONS: usize = 64;
 /// Largest single message. Uploads are chunked, so only inline raw data and
 /// big batch requests come anywhere near this.
 const MAX_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
+/// Maximum time allowed for a TCP client to complete the WebSocket handshake.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Minimum auth token length when binding a non-loopback interface.
+const MIN_NETWORK_TOKEN_LEN: usize = 16;
+/// Rate limit for failed auth handshakes per source IP.
+const AUTH_FAILURE_LIMIT: u32 = 20;
+const AUTH_FAILURE_WINDOW: Duration = Duration::from_secs(60);
+
+struct AuthRateLimiter {
+    failures: Mutex<HashMap<IpAddr, (u32, Instant)>>,
+}
+
+impl AuthRateLimiter {
+    fn new() -> Self {
+        Self {
+            failures: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn is_limited(&self, ip: IpAddr) -> bool {
+        let mut map = self.failures.lock().unwrap();
+        if let Some((count, since)) = map.get(&ip) {
+            if since.elapsed() > AUTH_FAILURE_WINDOW {
+                map.remove(&ip);
+                return false;
+            }
+            return *count >= AUTH_FAILURE_LIMIT;
+        }
+        false
+    }
+
+    fn record_failure(&self, ip: IpAddr) {
+        let mut map = self.failures.lock().unwrap();
+        let now = Instant::now();
+        // Periodically prune expired entries so the map stays bounded.
+        if map.len() > 1024 {
+            map.retain(|_, (_, since)| since.elapsed() <= AUTH_FAILURE_WINDOW);
+        }
+        let entry = map.entry(ip).or_insert((0, now));
+        if entry.1.elapsed() > AUTH_FAILURE_WINDOW {
+            *entry = (1, now);
+        } else {
+            entry.0 = entry.0.saturating_add(1);
+        }
+    }
+
+    fn clear(&self, ip: IpAddr) {
+        self.failures.lock().unwrap().remove(&ip);
+    }
+}
 
 /// WebSocket server for handling SDK connections
 pub struct WebSocketServer {
@@ -31,6 +83,7 @@ pub struct WebSocketServer {
     shutdown_tx: broadcast::Sender<()>,
     next_connection: AtomicU64,
     connections: Arc<Semaphore>,
+    auth_limiter: Arc<AuthRateLimiter>,
 }
 
 impl WebSocketServer {
@@ -42,19 +95,36 @@ impl WebSocketServer {
             shutdown_tx,
             next_connection: AtomicU64::new(1),
             connections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+            auth_limiter: Arc::new(AuthRateLimiter::new()),
         }
     }
 
     /// Bind the listening socket.
     pub async fn bind(&self) -> Result<TcpListener> {
-        // Without a token, anything that can reach the port can print. That
-        // is acceptable on loopback only.
-        if !self.settings.is_loopback_only() && self.settings.security.auth_token.is_none() {
-            bail!(
-                "Refusing to listen on {} without security.authToken; \
-                 use 127.0.0.1 or configure a token",
-                self.settings.server.host
-            );
+        // Without a strong token, anything that can reach the port can print.
+        // That is acceptable on loopback only.
+        if !self.settings.is_loopback_only() {
+            match self.settings.effective_auth_token() {
+                None => bail!(
+                    "Refusing to listen on {} without security.authToken; \
+                     use 127.0.0.1 or configure a token",
+                    self.settings.server.host
+                ),
+                Some(token) if token.len() < MIN_NETWORK_TOKEN_LEN => bail!(
+                    "Refusing to listen on {} with a short security.authToken \
+                     (must be at least {} characters)",
+                    self.settings.server.host,
+                    MIN_NETWORK_TOKEN_LEN
+                ),
+                Some(_) => {
+                    log::warn!(
+                        "Listening on non-loopback address {} over plaintext ws://; \
+                         put PrintBridge behind a TLS-terminating proxy (wss://) so \
+                         tokens and documents are not sent in cleartext",
+                        self.settings.server.host
+                    );
+                }
+            }
         }
         let addr = format!("{}:{}", self.settings.server.host, self.settings.server.port);
         let listener = TcpListener::bind(&addr)
@@ -86,10 +156,20 @@ impl WebSocketServer {
                             let conn = self.next_connection.fetch_add(1, Ordering::Relaxed);
                             let settings = self.settings.clone();
                             let handler = self.handler.clone();
+                            let auth_limiter = self.auth_limiter.clone();
                             let mut shutdown = self.shutdown_tx.subscribe();
 
                             tokio::spawn(async move {
-                                let result = handle_connection(stream, addr, conn, settings, &handler, &mut shutdown).await;
+                                let result = handle_connection(
+                                    stream,
+                                    addr,
+                                    conn,
+                                    settings,
+                                    &handler,
+                                    &auth_limiter,
+                                    &mut shutdown,
+                                )
+                                .await;
                                 handler.connection_closed(conn).await;
                                 drop(permit);
                                 if let Err(e) = result {
@@ -129,12 +209,24 @@ fn request_id_of(text: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+fn truncate_for_log(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 async fn handle_connection(
     stream: TcpStream,
     addr: SocketAddr,
     conn: u64,
     settings: Arc<Settings>,
     handler: &MessageHandler,
+    auth_limiter: &AuthRateLimiter,
     shutdown: &mut broadcast::Receiver<()>,
 ) -> Result<()> {
     let mut client_origin: Option<String> = None;
@@ -145,6 +237,7 @@ async fn handle_connection(
         ..Default::default()
     };
 
+    let peer_ip = addr.ip();
     let callback = |req: &Request, response: Response| {
         // An Origin header that is not valid text is treated as a foreign origin.
         let origin = req
@@ -153,11 +246,28 @@ async fn handle_connection(
             .map(|v| v.to_str().unwrap_or("\u{0}invalid"));
         client_origin = origin.map(str::to_string);
 
+        if settings.effective_auth_token().is_some() && auth_limiter.is_limited(peer_ip) {
+            log::warn!(
+                "Rate-limited connection from {} (origin: {:?}): HTTP 429",
+                addr,
+                origin.unwrap_or("none"),
+            );
+            let mut rejection = ErrorResponse::new(None);
+            *rejection.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+            return Err(rejection);
+        }
+
         match settings.validate_handshake(origin, req.uri().query()) {
-            Ok(()) => Ok(response),
+            Ok(()) => {
+                auth_limiter.clear(peer_ip);
+                Ok(response)
+            }
             Err(status) => {
+                if status == 401 {
+                    auth_limiter.record_failure(peer_ip);
+                }
                 log::warn!(
-                    "Rejected connection from {} (origin: {}): HTTP {}",
+                    "Rejected connection from {} (origin: {:?}): HTTP {}",
                     addr,
                     origin.unwrap_or("none"),
                     status
@@ -170,10 +280,15 @@ async fn handle_connection(
         }
     };
 
-    let ws_stream = accept_hdr_async_with_config(stream, callback, Some(config)).await?;
+    let ws_stream = tokio::time::timeout(
+        HANDSHAKE_TIMEOUT,
+        accept_hdr_async_with_config(stream, callback, Some(config)),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("WebSocket handshake timed out"))??;
 
     log::info!(
-        "Connection {} established from {} (origin: {})",
+        "Connection {} established from {} (origin: {:?})",
         conn,
         addr,
         client_origin.as_deref().unwrap_or("none")
@@ -199,12 +314,14 @@ async fn handle_connection(
                         match serde_json::from_str::<ClientMessage>(&text) {
                             Ok(client_msg) => handler.handle_message(conn, client_msg, &out).await,
                             Err(e) => {
-                                // Not logged verbatim: requests can carry auth headers.
-                                log::warn!("Invalid message from connection {}: {}", conn, e);
+                                // Escaped and truncated: requests can carry auth headers or newlines.
+                                let err_raw = e.to_string();
+                                let err_text = truncate_for_log(&err_raw, 256);
+                                log::warn!("Invalid message from connection {}: {:?}", conn, err_text);
                                 let _ = out.send(AgentMessage::error(
                                     request_id_of(&text).unwrap_or_else(|| "unknown".to_string()),
                                     error_codes::INVALID_REQUEST,
-                                    &format!("Invalid message format: {}", e),
+                                    &format!("Invalid message format: {}", err_text),
                                 ));
                             }
                         }
