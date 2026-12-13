@@ -57,4 +57,6 @@ Errors are `PrintBridgeError` instances with a `code` (`CONNECT_FAILED`, `PRINTE
 
 The agent only accepts pages from `localhost` until you add your app's origin to its `allowedOrigins`. See the [full documentation](https://github.com/fawzii0x3/printbridge#readme) for the SDK guide, agent configuration and the security model.
 
+Using an AI coding agent? Install the PrintBridge skill with `npx skills add fawzii0x3/printbridge`.
+
 MIT licensed. Based on [CenterfireDigital/PrintBridge](https://github.com/CenterfireDigital/PrintBridge).

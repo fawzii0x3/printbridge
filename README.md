@@ -157,6 +157,18 @@ When the connection drops, requests in flight and pending `wait()` calls reject 
 
 Node.js 22+ works out of the box. On older versions pass a WebSocket class: `new PrintBridge({ WebSocket: require('ws') })`.
 
+## AI agent skill
+
+This repository includes an [Agent Skill](skills/printbridge/SKILL.md) that teaches AI coding agents (Claude Code, Codex, Cursor, Antigravity, Gemini CLI, OpenCode, and other Agent Skills-compatible tools) how to integrate `@fawzii0x3/printbridge`, handle `PrintBridgeError` codes, and configure the local agent.
+
+Install it with the [Skills CLI](https://skills.sh):
+
+```bash
+npx skills add fawzii0x3/printbridge
+```
+
+Or copy [skills/printbridge](skills/printbridge/SKILL.md) into your project's skills directory (for example `.agents/skills/printbridge/` or `.claude/skills/printbridge/`).
+
 ## Agent configuration
 
 The agent reads `config.json` from the user's config directory (`%APPDATA%\PrintBridge` on Windows, `~/Library/Application Support/PrintBridge` on macOS, `~/.config/PrintBridge` on Linux) and creates it on first start.
