@@ -47,7 +47,7 @@ Thank you for your interest in contributing to PrintBridge! This document provid
 - **Node.js:** 18 or later
 - **Windows:** 10/11 with Visual Studio Build Tools (for agent development)
 
-### Agent (Rust/Tauri)
+### Agent (Rust)
 
 ```bash
 cd agent
