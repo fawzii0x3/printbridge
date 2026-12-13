@@ -1,6 +1,8 @@
 # Changelog
 
-## 2.0.1 (unreleased)
+## 2.0.1
+
+The SDK is published to npm as `@fawzii0x3/printbridge@2.0.1`. Agent binaries for this version are built by the release workflow when the `v2.0.1` tag is pushed.
 
 ### Security
 
