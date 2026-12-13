@@ -216,7 +216,7 @@ Rendered documents: PDF, PNG, JPEG, GIF, BMP, TIFF. Raw: ESC/POS, ZPL, EPL, or a
 
 ## Development
 
-Prerequisites: Rust (stable), Node.js 22+. On Linux also `libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev`.
+Prerequisites: Rust (stable), [Bun](https://bun.sh/). On Linux also `libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev`.
 
 ```bash
 # Agent
@@ -226,13 +226,13 @@ cargo build --release
 
 # SDK
 cd sdk
-npm install
-npm test
-npm run build
+bun install
+bun test
+bun run build
 
 # SDK against a real agent process
 cd agent && cargo build --example mock_agent
-cd ../sdk && PRINTBRIDGE_MOCK_AGENT=../agent/target/debug/examples/mock_agent npm test
+cd ../sdk && PRINTBRIDGE_MOCK_AGENT=../agent/target/debug/examples/mock_agent bun test
 ```
 
 `examples/basic` is a small test page. Serve the repository root from localhost (`npx serve .`) and open `/examples/basic/`.

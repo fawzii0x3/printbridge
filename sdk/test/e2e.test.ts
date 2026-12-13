@@ -3,14 +3,14 @@
  * example: real server and protocol, fake printers).
  *
  *   cd agent && cargo build --example mock_agent
- *   PRINTBRIDGE_MOCK_AGENT=../agent/target/debug/examples/mock_agent npm test
+ *   PRINTBRIDGE_MOCK_AGENT=../agent/target/debug/examples/mock_agent bun test
  *
  * Skipped when PRINTBRIDGE_MOCK_AGENT is not set.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { PrintBridge, PrintBridgeError } from '../src/index';
 
 const binary = process.env.PRINTBRIDGE_MOCK_AGENT;

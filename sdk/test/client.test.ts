@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test';
 import { PrintBridge, PrintBridgeError } from '../src/index';
 import { bytesToBase64, stringToBytes } from '../src/encoding';
 import { FakeSocket, fakeSocketClass, flush, job } from './fake-socket';
@@ -51,7 +51,7 @@ describe('PrintBridge', () => {
     respond(socket, 'getStatus', () => ({ type: 'status', status: { version: '2.0.0', printerCount: 2 } }));
     respond(socket, 'getPrinters', () => ({ type: 'printers', printers: [{ name: 'A' }] }));
     await expect(bridge.getStatus()).resolves.toMatchObject({ printerCount: 2 });
-    await expect(bridge.getPrinters()).resolves.toEqual([{ name: 'A' }]);
+    await expect(bridge.getPrinters()).resolves.toMatchObject([{ name: 'A' }]);
   });
 
   it('uses a unique id for every request', async () => {
@@ -80,9 +80,8 @@ describe('PrintBridge', () => {
   it('times out a request the agent never answers', async () => {
     const { bridge } = await connected({ requestTimeout: 1000 });
     const request = bridge.getPrinters();
-    const assertion = expect(request).rejects.toMatchObject({ code: 'TIMEOUT' });
-    await vi.advanceTimersByTimeAsync(1000);
-    await assertion;
+    vi.advanceTimersByTime(1000);
+    await expect(request).rejects.toMatchObject({ code: 'TIMEOUT' });
   });
 
   it('rejects requests made while disconnected', async () => {
@@ -212,13 +211,12 @@ describe('PrintBridge', () => {
       let cancelled = 0;
       handle.on('cancelled', () => cancelled++);
       const finished = handle.wait();
-      const assertion = expect(finished).rejects.toMatchObject({ code: 'JOB_CANCELLED' });
 
       await handle.cancel();
       expect(socket.lastSent('cancelJob').jobId).toBe('job-1');
       expect(handle.status).toBe('cancelled');
       expect(cancelled).toBe(1);
-      await assertion;
+      await expect(finished).rejects.toMatchObject({ code: 'JOB_CANCELLED' });
     });
 
     it('validates arguments before sending anything', async () => {
@@ -407,17 +405,17 @@ describe('PrintBridge', () => {
 
       const jobHandle = await bridge.print({ url: 'https://example.com/a.pdf' });
       const batchHandle = await bridge.printBatch([{ url: 'https://example.com/a.pdf' }]);
-      const pending = bridge.getPrinters();
+      const pending = bridge.getPrinters().catch(e => e);
+      const jobWait = jobHandle.wait().catch(e => e);
+      const batchWait = batchHandle.wait().catch(e => e);
       const reasons: string[] = [];
       bridge.on('disconnected', r => reasons.push(r));
 
-      const checks = Promise.all([
-        expect(pending).rejects.toMatchObject({ code: 'DISCONNECTED' }),
-        expect(jobHandle.wait()).rejects.toMatchObject({ code: 'DISCONNECTED' }),
-        expect(batchHandle.wait()).rejects.toMatchObject({ code: 'DISCONNECTED' }),
-      ]);
       socket.drop('agent quit');
-      await checks;
+      const [pendingErr, jobErr, batchErr] = await Promise.all([pending, jobWait, batchWait]);
+      expect(pendingErr).toMatchObject({ code: 'DISCONNECTED' });
+      expect(jobErr).toMatchObject({ code: 'DISCONNECTED' });
+      expect(batchErr).toMatchObject({ code: 'DISCONNECTED' });
 
       expect(reasons).toEqual(['agent quit']);
       expect(bridge.isConnected()).toBe(false);

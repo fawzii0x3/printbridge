@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test';
 import { Connection } from '../src/connection';
 import { PrintBridgeError } from '../src/errors';
-import { fakeSocketClass } from './fake-socket';
+import { fakeSocketClass, flush } from './fake-socket';
 
 describe('Connection', () => {
   beforeEach(() => {
@@ -103,7 +103,8 @@ describe('Connection', () => {
     vi.advanceTimersByTime(1000);
     expect(fake.sockets).toHaveLength(2);
     fake.last.refuse();
-    await vi.advanceTimersByTimeAsync(0);
+    vi.advanceTimersByTime(0);
+    await flush();
     expect(attempts).toEqual([1, 2]);
     expect(reasons).toHaveLength(1);
 
@@ -132,7 +133,8 @@ describe('Connection', () => {
     for (let i = 0; i < 2; i++) {
       vi.advanceTimersByTime(10);
       fake.last.refuse();
-      await vi.advanceTimersByTimeAsync(0);
+      vi.advanceTimersByTime(0);
+    await flush();
     }
     expect(errors.map(e => e.code)).toEqual(['RECONNECT_FAILED']);
     vi.advanceTimersByTime(1000);

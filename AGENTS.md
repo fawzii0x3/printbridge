@@ -34,28 +34,28 @@ On Linux, building the agent requires: `libgtk-3-dev libayatana-appindicator3-de
 
 ### SDK (`sdk/`)
 
-Requires Node.js 22+ (for built-in `WebSocket` in tests and CI).
+Requires [Bun](https://bun.sh/) (1.3+).
 
 ```bash
-npm ci
-npm run typecheck
-npm test
-npm run build
-npm run check:package   # runs publint and attw --pack .
+bun install --frozen-lockfile
+bun run typecheck
+bun test
+bun run build
+bun run check:package   # runs publint and attw --pack .
 ```
 
 ### End-to-End (SDK against mock agent)
 
 ```bash
 cd agent && cargo build --locked --example mock_agent
-cd ../sdk && PRINTBRIDGE_MOCK_AGENT=../agent/target/debug/examples/mock_agent npx vitest run test/e2e.test.ts
+cd ../sdk && PRINTBRIDGE_MOCK_AGENT=../agent/target/debug/examples/mock_agent bun test test/e2e.test.ts
 ```
 
 ### Dependency Audits
 
 ```bash
 cd agent && cargo audit
-cd sdk && npm audit --audit-level=moderate
+cd sdk && bun audit --audit-level=moderate
 ```
 
 ## Architecture
@@ -92,11 +92,11 @@ cd sdk && npm audit --audit-level=moderate
   - Only download `http(s)` URLs (never `file://`); preserve `httpsOnly`, `allowedUrlHosts`, and `blockPrivateHosts` checks across redirects and DNS resolution (including IPv6-mapped IPv4 addresses).
   - Store uploads/downloads under generated names inside the cache directory and clean them up after printing.
   - Scope uploads and job/batch cancellation to the connection that created them.
-- **Keep the SDK dependency-free:** Do not add runtime `dependencies` to `sdk/package.json`. Always verify packaging with `npm run build && npm run check:package` after changing exports or `tsconfig.json`/`tsup.config.ts`.
-- **CI hygiene:** Keep `Cargo.lock` and `sdk/package-lock.json` updated when dependencies change (CI uses `--locked` and `npm ci`). Pin third-party GitHub Actions in `.github/workflows/` by full commit SHA.
+- **Keep the SDK dependency-free:** Do not add runtime `dependencies` to `sdk/package.json`. Always verify packaging with `bun run build && bun run check:package` after changing exports or `tsconfig.json`/`tsup.config.ts`.
+- **CI hygiene:** Keep `Cargo.lock` and `sdk/bun.lock` updated when dependencies change (CI uses `--locked` and `bun install --frozen-lockfile`). Pin third-party GitHub Actions in `.github/workflows/` by full commit SHA.
 
 ## Code Style
 
 - **Rust:** Format with `cargo fmt`, resolve all `cargo clippy --all-targets -- -D warnings` issues, and keep platform-gated code clean on Windows, macOS, and Linux.
-- **TypeScript:** Strict mode (`npm run typecheck`), no unused locals/parameters, explicit JSDoc on public methods.
+- **TypeScript:** Strict mode (`bun run typecheck`), no unused locals/parameters, explicit JSDoc on public methods.
 - **Commits:** Keep changes focused; follow existing repo style and include tests for new behavior or bug fixes.

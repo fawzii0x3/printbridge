@@ -15,47 +15,102 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Skip DWARF/PDB debuginfo in dev builds: faster compile/link and much smaller rust-cache.
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      sdk: ${{ steps.filter.outputs.sdk }}
+      agent: ${{ steps.filter.outputs.agent }}
+      agent_matrix: ${{ steps.filter.outputs.agent_matrix }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+
+      - name: Classify changed paths
+        id: filter
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ] || ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+            sdk=true
+            agent=true
+          else
+            changed=$(git diff --name-only HEAD^1 HEAD)
+            sdk=false
+            agent=false
+            if printf '%s\n' "$changed" | grep -Eq '^(sdk/|\.github/workflows/ci\.yml$)'; then
+              sdk=true
+            fi
+            if printf '%s\n' "$changed" | grep -Eq '^(agent/|\.github/workflows/ci\.yml$)'; then
+              agent=true
+            fi
+          fi
+
+          if [ "$agent" = "true" ]; then
+            matrix='["windows-latest","ubuntu-22.04","macos-latest"]'
+          elif [ "$sdk" = "true" ]; then
+            # Run Linux only so SDK changes still get E2E coverage against mock_agent.
+            matrix='["ubuntu-22.04"]'
+          else
+            matrix='[]'
+          fi
+
+          echo "sdk=$sdk" >> "$GITHUB_OUTPUT"
+          echo "agent=$agent" >> "$GITHUB_OUTPUT"
+          echo "agent_matrix=$matrix" >> "$GITHUB_OUTPUT"
+
   sdk:
     name: SDK
+    needs: changes
+    if: needs.changes.outputs.sdk == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: sdk/package-lock.json
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('sdk/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
 
       - name: Install dependencies
         working-directory: sdk
-        run: npm ci
+        run: bun install --frozen-lockfile
 
       - name: Typecheck
         working-directory: sdk
-        run: npm run typecheck
+        run: bun run typecheck
 
       - name: Unit tests
         working-directory: sdk
-        run: npm test
+        run: bun test --timeout 15000
 
       - name: Build
         working-directory: sdk
-        run: npm run build
+        run: bun run build
 
       - name: Check the published package shape
         working-directory: sdk
-        run: npm run check:package
+        run: bun run check:package
 
   agent:
     name: Agent (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.agent == 'true' || needs.changes.outputs.sdk == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-22.04, macos-latest]
+        os: ${{ fromJson(needs.changes.outputs.agent_matrix) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -63,89 +118,80 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev lld
+
+      - name: Use lld linker on Linux
+        if: runner.os == 'Linux'
+        run: echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
-          components: clippy
+          components: ${{ needs.changes.outputs.agent == 'true' && 'clippy' || '' }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: agent
 
       - name: Clippy
+        if: needs.changes.outputs.agent == 'true'
         working-directory: agent
         run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Tests
+        if: needs.changes.outputs.agent == 'true'
         working-directory: agent
         run: cargo test --locked
 
       - name: Build
+        if: needs.changes.outputs.agent == 'true'
         working-directory: agent
         run: cargo build --locked
 
+      # Run SDK E2E tests on the Linux runner to reuse apt deps, Rust toolchain,
+      # and compiled target artifacts instead of spinning up a duplicate runner.
+      - name: Build the mock agent
+        if: runner.os == 'Linux'
+        working-directory: agent
+        run: cargo build --locked --example mock_agent
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        if: runner.os == 'Linux'
+
+      # SDK has zero runtime dependencies and Bun runs TypeScript + bun:test
+      # natively, so E2E needs no node_modules install at all.
+      - name: Run the SDK end-to-end tests
+        if: runner.os == 'Linux'
+        working-directory: sdk
+        env:
+          PRINTBRIDGE_MOCK_AGENT: ${{ github.workspace }}/agent/target/debug/examples/mock_agent
+        run: bun test test/e2e.test.ts --timeout 15000
+
   audit:
     name: Dependency audit
+    needs: changes
+    if: needs.changes.outputs.agent == 'true' || needs.changes.outputs.sdk == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Install prebuilt cargo-audit
+        if: needs.changes.outputs.agent == 'true'
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
-          toolchain: stable
-
-      - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
+          tool: cargo-audit
 
       - name: Audit the agent
+        if: needs.changes.outputs.agent == 'true'
         working-directory: agent
         # Only vulnerabilities fail the build; unmaintained-crate and
         # unsoundness notices are printed as warnings.
-        run: cargo audit
+        run: cargo-audit audit
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '22'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        if: needs.changes.outputs.sdk == 'true'
 
       - name: Audit the SDK
+        if: needs.changes.outputs.sdk == 'true'
         working-directory: sdk
-        run: npm audit --audit-level=moderate
-
-  e2e:
-    name: SDK against the agent
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
-
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: stable
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: agent
-
-      - name: Build the mock agent
-        working-directory: agent
-        run: cargo build --locked --example mock_agent
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: sdk/package-lock.json
-
-      - name: Run the SDK end-to-end tests
-        working-directory: sdk
-        env:
-          PRINTBRIDGE_MOCK_AGENT: ${{ github.workspace }}/agent/target/debug/examples/mock_agent
-        run: |
-          npm ci
-          npx vitest run test/e2e.test.ts
+        run: bun audit --audit-level=moderate
