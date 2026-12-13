@@ -73,7 +73,7 @@ export class PrintJobHandle extends Emitter<PrintJobEvents> {
 
   /** @internal */
   constructor(job: PrintJob, canceller: (jobId: string) => Promise<void>) {
-    super();
+    super(true);
     this._job = job;
     this.canceller = canceller;
   }
@@ -148,7 +148,7 @@ export class PrintBatchHandle extends Emitter<PrintBatchEvents> {
 
   /** @internal */
   constructor(id: string, total: number, canceller: (batchId: string) => Promise<void>) {
-    super();
+    super(true);
     this.id = id;
     this.total = total;
     this.canceller = canceller;

@@ -182,7 +182,7 @@ The agent reads `config.json` from the user's config directory (`%APPDATA%\Print
 | `allowedOrigins` | Web origins that may connect. Exact origins, one `*` for subdomains or a port, or `"*"` for any site (not recommended). |
 | `authToken` | If set, clients must pass it as `authToken`. Required to listen on anything but loopback. |
 | `httpsOnly` | Only download documents over HTTPS, redirects included. |
-| `blockPrivateHosts` | Refuse downloads from `localhost`, loopback, private, link-local (cloud metadata) and other internal addresses, including via redirects. Default `true`; set `false` only to print from an internal server. |
+| `blockPrivateHosts` | Refuse downloads from `localhost`, loopback, private, link-local (cloud metadata) and other internal addresses, including via redirects and host names that resolve to such addresses. While on, the agent connects directly and ignores `HTTP(S)_PROXY`. Default `true`; set `false` only to print from an internal server or through a proxy. |
 | `allowedUrlHosts` | Restrict downloads to these hosts (`"api.example.com"`, `"*.example.com"`). `null` allows any host. |
 
 ### Security model
@@ -201,7 +201,7 @@ A program on the same machine that is not a browser can connect without an `Orig
 
 | Platform | Engine | Status |
 |----------|--------|--------|
-| Windows 10/11 | SumatraPDF for PDF, `mspaint` for images, Win32 spooler for raw | Primary target. Built and unit-tested in CI. Bundle `SumatraPDF.exe` next to the agent or install it. |
+| Windows 10/11 | SumatraPDF for PDF and images (Paint as a fallback for images, without print options), Win32 spooler for raw | Primary target. Built and unit-tested in CI. Bundle `SumatraPDF.exe` next to the agent or install it. |
 | macOS, Linux | CUPS (`lp`, `lpstat`) for PDF, images and raw | New in this fork, experimental. |
 
 Rendered documents: PDF, PNG, JPEG, GIF, BMP, TIFF. Raw: ESC/POS, ZPL, EPL, or any byte stream.

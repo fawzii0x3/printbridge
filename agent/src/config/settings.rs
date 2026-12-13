@@ -381,8 +381,17 @@ pub(crate) fn is_internal_host(host: &str) -> bool {
         return true;
     }
     match host.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(ip)) => is_internal_v4(ip),
-        Ok(std::net::IpAddr::V6(ip)) => {
+        Ok(ip) => is_internal_ip(ip),
+        Err(_) => false,
+    }
+}
+
+/// True for loopback, private, link-local, unique-local, CGNAT, multicast
+/// and unspecified addresses (IPv4-mapped IPv6 included).
+pub(crate) fn is_internal_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => is_internal_v4(ip),
+        std::net::IpAddr::V6(ip) => {
             if let Some(v4) = ip.to_ipv4_mapped() {
                 return is_internal_v4(v4);
             }
@@ -393,7 +402,6 @@ pub(crate) fn is_internal_host(host: &str) -> bool {
                 || (first & 0xfe00) == 0xfc00 // unique local
                 || (first & 0xffc0) == 0xfe80 // link local
         }
-        Err(_) => false,
     }
 }
 

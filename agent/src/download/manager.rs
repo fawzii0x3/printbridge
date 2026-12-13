@@ -2,7 +2,9 @@ use crate::config::Settings;
 use crate::models::ContentType;
 use anyhow::{bail, Context, Result};
 use futures_util::StreamExt;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::{redirect, Client, Url};
+use std::net::SocketAddr;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -23,6 +25,45 @@ pub struct Downloaded {
     pub path: PathBuf,
     pub content_type: Option<ContentType>,
     pub size: u64,
+}
+
+/// DNS resolver that drops internal addresses, so a public-looking host name
+/// cannot point the agent at the local network (DNS rebinding). It runs for
+/// the original request and for every redirect.
+struct PublicOnlyResolver;
+
+impl Resolve for PublicOnlyResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(async move {
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), 0))
+                .await?
+                .filter(|a| !crate::config::is_internal_ip(a.ip()))
+                .collect();
+            if addrs.is_empty() {
+                let refused: Box<dyn std::error::Error + Send + Sync> =
+                    format!("Internal address is not allowed: {} resolves only to internal addresses", name.as_str()).into();
+                return Err(refused);
+            }
+            Ok(Box::new(addrs.into_iter()) as Addrs)
+        })
+    }
+}
+
+/// Describe a request error with its causes (reqwest's own message is only
+/// "error sending request"), without the URL, which can carry tokens.
+fn request_error(e: reqwest::Error) -> String {
+    let e = e.without_url();
+    let mut message = e.to_string();
+    let mut source = std::error::Error::source(&e);
+    while let Some(cause) = source {
+        let text = cause.to_string();
+        if !message.contains(&text) {
+            message.push_str(": ");
+            message.push_str(&text);
+        }
+        source = cause.source();
+    }
+    message
 }
 
 /// Scheme and host rules, applied to the requested URL and to every redirect.
@@ -58,7 +99,16 @@ fn loggable(url: &Url) -> String {
 impl DownloadManager {
     pub fn new(cache_dir: PathBuf, settings: Arc<Settings>) -> Result<Self> {
         let redirect_settings = settings.clone();
-        let client = Client::builder()
+        let mut builder = Client::builder();
+        if settings.security.block_private_hosts {
+            // Through a proxy, the proxy resolves the target and the check
+            // below would never see it, so proxies are not used while
+            // internal addresses are blocked.
+            builder = builder
+                .dns_resolver(Arc::new(PublicOnlyResolver))
+                .no_proxy();
+        }
+        let client = builder
             .user_agent(concat!("PrintBridge/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(300))
@@ -113,7 +163,7 @@ impl DownloadManager {
         let response = request
             .send()
             .await
-            .map_err(|e| anyhow::anyhow!("Download request failed: {}", e.without_url()))?;
+            .map_err(|e| anyhow::anyhow!("Download request failed: {}", request_error(e)))?;
 
         let status = response.status();
         if !status.is_success() {
@@ -347,6 +397,33 @@ mod tests {
             let err = m.download(url, None, None).await.unwrap_err();
             assert!(err.to_string().contains("Internal address"), "{}: {}", url, err);
         }
+    }
+
+    #[tokio::test]
+    async fn resolver_drops_internal_addresses() {
+        // "localhost" comes from the hosts file, so no network is needed.
+        let name: Name = "localhost".parse().unwrap();
+        let err = match PublicOnlyResolver.resolve(name).await {
+            Ok(addrs) => panic!("resolved to {:?}", addrs.collect::<Vec<_>>()),
+            Err(e) => e,
+        };
+        assert!(err.to_string().contains("Internal address"), "{}", err);
+    }
+
+    #[tokio::test]
+    async fn a_name_resolving_to_an_internal_address_is_refused_with_a_clear_error() {
+        // The name check in check_url would stop "localhost" first, so go
+        // straight to the client to see that it consults the resolver and
+        // that the reason reaches the error message.
+        let client = Client::builder()
+            .dns_resolver(Arc::new(PublicOnlyResolver))
+            .no_proxy()
+            .build()
+            .unwrap();
+        let err = client.get("http://localhost:1/a.pdf").send().await.unwrap_err();
+        let message = request_error(err);
+        assert!(message.contains("Internal address"), "{}", message);
+        assert!(!message.contains("a.pdf"), "{}", message);
     }
 
     #[tokio::test]

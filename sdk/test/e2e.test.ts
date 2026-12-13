@@ -75,14 +75,15 @@ describe.skipIf(!binary)('SDK against a running agent', () => {
       headers: { Authorization: 'Bearer e2e' },
       options: { copies: 2 },
     });
-    const statuses: string[] = [job.status];
+    // Subscribing after print() resolves must not miss early events.
+    const statuses: string[] = [];
     job.on('status', s => statuses.push(s));
 
     const finished = await job.wait();
     expect(finished.status).toBe('completed');
     expect(finished.printer).toBe('Mock Laser');
     expect(finished.contentType).toBe('application/pdf');
-    expect(statuses).toEqual(['pending', 'downloading', 'printing', 'completed']);
+    expect(statuses).toEqual(['downloading', 'printing', 'completed']);
   });
 
   it('rejects wait() when the download or the printer fails', async () => {

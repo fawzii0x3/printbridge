@@ -188,28 +188,63 @@ impl WindowsPrintEngine {
         Ok(())
     }
 
-    /// Print an image file
-    fn print_image(&self, path: &Path, printer: &str, _options: &PrintOptions) -> Result<()> {
-        // Use Windows built-in printing via mspaint /pt
-        let mut cmd = Command::new("mspaint");
-        cmd.args([
-            "/pt",
-            &path.to_string_lossy(),
-            printer,
-        ]);
+    /// Print an image file.
+    ///
+    /// SumatraPDF opens PNG, JPEG, GIF, BMP and TIFF and applies the same
+    /// print settings as for PDFs. Without it, Paint is the fallback: it can
+    /// only print one default copy, so copies are repeated and every other
+    /// option is ignored (and logged).
+    fn print_image(&self, path: &Path, printer: &str, options: &PrintOptions) -> Result<()> {
+        if self.sumatra_path.is_some() {
+            return self.print_with_sumatra(path, printer, options);
+        }
 
-        hide_window(&mut cmd);
+        let ignored = mspaint_ignored_options(options);
+        if !ignored.is_empty() {
+            log::warn!(
+                "SumatraPDF not found; printing the image with Paint, which ignores: {}",
+                ignored.join(", ")
+            );
+        }
 
-        let output = cmd.output()
-            .context("Failed to execute mspaint for image printing")?;
+        for _ in 0..options.copies.max(1) {
+            let mut cmd = Command::new("mspaint");
+            cmd.args(["/pt", &path.to_string_lossy(), printer]);
+            hide_window(&mut cmd);
 
-        if !output.status.success() {
-            // mspaint sometimes returns non-zero even on success, so we just log it
-            log::warn!("mspaint returned non-zero status, but print may have succeeded");
+            let output = cmd
+                .output()
+                .context("Failed to execute mspaint for image printing")?;
+            if !output.status.success() {
+                // mspaint sometimes returns non-zero even on success.
+                log::warn!("mspaint returned {}, but the page may still have printed", output.status);
+            }
         }
 
         Ok(())
     }
+}
+
+/// Options Paint (`mspaint /pt`) cannot apply. Copies are not listed: they
+/// are honoured by printing repeatedly.
+pub(crate) fn mspaint_ignored_options(options: &PrintOptions) -> Vec<&'static str> {
+    let mut ignored = Vec::new();
+    if options.paper_size.is_some() {
+        ignored.push("paperSize");
+    }
+    if options.orientation.is_some() {
+        ignored.push("orientation");
+    }
+    if !matches!(options.duplex, DuplexMode::None) {
+        ignored.push("duplex");
+    }
+    if !matches!(options.color_mode, ColorMode::Color) {
+        ignored.push("colorMode");
+    }
+    if !matches!(options.scaling, ScalingMode::Shrink) {
+        ignored.push("scaling");
+    }
+    ignored
 }
 
 impl PrintEngine for WindowsPrintEngine {
@@ -420,6 +455,25 @@ mod tests {
             "fit,monochrome,duplexshort,landscape,paper=A4,3x"
         );
         assert_eq!(sumatra_print_settings(&PrintOptions::default()), "shrink,color");
+    }
+
+    #[test]
+    fn paint_fallback_reports_what_it_cannot_apply() {
+        assert!(mspaint_ignored_options(&PrintOptions::default()).is_empty());
+        let copies_only = PrintOptions { copies: 4, ..PrintOptions::default() };
+        assert!(mspaint_ignored_options(&copies_only).is_empty());
+        let options = PrintOptions {
+            scaling: ScalingMode::None,
+            color_mode: ColorMode::Monochrome,
+            copies: 2,
+            paper_size: Some("A5".into()),
+            orientation: Some(Orientation::Portrait),
+            duplex: DuplexMode::Long,
+        };
+        assert_eq!(
+            mspaint_ignored_options(&options),
+            ["paperSize", "orientation", "duplex", "colorMode", "scaling"]
+        );
     }
 
     #[test]

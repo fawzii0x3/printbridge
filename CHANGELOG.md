@@ -5,13 +5,15 @@
 ### Security
 
 - **SSRF protection:** the agent no longer downloads from loopback, private, link-local (e.g. `169.254.169.254`), CGNAT or unique-local addresses, `localhost`, `.local` and `.internal` names, also across redirects. Turn off with `security.blockPrivateHosts: false`.
+- **DNS rebinding:** host names are resolved by the agent itself and every internal address is dropped, so a public name that points at the local network is refused too. Errors say so ("Internal address is not allowed") instead of a bare "error sending request". Proxies are not used while `blockPrivateHosts` is on, since a proxy would resolve the name instead.
 - Upgraded `reqwest` 0.11 to 0.12, which removes the vulnerable `rustls 0.21`, `rustls-webpki 0.101`, `h2 0.3` and `webpki-roots 0.25` from the build.
 - The settings window now has a strict Content-Security-Policy and no network access.
 - Added protocol-level security tests: SSRF, cross-connection upload access, hostile upload IDs and file names, size limits, malformed and oversized messages, batch validation.
 
-### Known
+### Fixed
 
-- Two advisories remain in transitive Tauri 1 dependencies (`glib`, `rand 0.7`, Linux/GTK only, unsound-API notices); fixing them needs a Tauri 2 migration.
+- **SDK:** job and batch events that arrived before the caller subscribed were lost. `const job = await bridge.print(...)` followed by `job.on('status', ...)` could miss `downloading`, and even `completed`, when the agent was fast. Handles now keep events nobody has listened to yet and hand them to the first listener.
+- **Windows:** images are printed with SumatraPDF when it is available, so copies, paper size, orientation, duplex, colour and scaling apply to images as they do to PDFs. The Paint fallback now prints every requested copy and logs the options it cannot apply.
 
 ## 2.0.0
 

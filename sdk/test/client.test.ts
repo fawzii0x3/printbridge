@@ -144,6 +144,33 @@ describe('PrintBridge', () => {
       await expect(handle.wait()).resolves.toMatchObject({ status: 'completed' });
     });
 
+    it('hands events that came before anyone listened to the first listener', async () => {
+      const { bridge, socket } = await connected();
+      socket.onSend = (message, s) => {
+        s.receive({ type: 'jobAccepted', id: message.id, job: job() });
+        s.receive({ type: 'jobStatus', id: message.id, job: job({ status: 'downloading' }) });
+        s.receive({ type: 'jobStatus', id: message.id, job: job({ status: 'printing' }) });
+      };
+      const handle = await bridge.print({ url: 'https://example.com/a.pdf' });
+
+      const statuses: string[] = [];
+      handle.on('status', s => statuses.push(s));
+      expect(statuses).toEqual(['downloading', 'printing']);
+
+      // Later listeners only see what happens from then on.
+      const late: string[] = [];
+      handle.on('status', s => late.push(s));
+      socket.receive({ type: 'jobCompleted', id: 'x', job: job({ status: 'completed' }) });
+      expect(statuses).toEqual(['downloading', 'printing', 'completed']);
+      expect(late).toEqual(['completed']);
+
+      // A completion listener added after the fact still hears about it, once.
+      let completed = 0;
+      handle.once('completed', () => completed++);
+      handle.on('completed', () => completed++);
+      expect(completed).toBe(1);
+    });
+
     it('reports a failed job through the event and wait()', async () => {
       const { bridge, socket } = await connected();
       respond(socket, 'print', () => ({ type: 'jobAccepted', job: job() }));
