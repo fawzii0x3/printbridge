@@ -63,7 +63,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.0-dev libayatana-appindicator3-dev librsvg2-dev
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -85,6 +85,31 @@ jobs:
         working-directory: agent
         run: cargo build --locked
 
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: Audit the agent
+        working-directory: agent
+        # Only vulnerabilities fail the build; unmaintained-crate and
+        # unsoundness notices are printed as warnings.
+        run: cargo audit
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Audit the SDK
+        working-directory: sdk
+        run: npm audit --audit-level=moderate
+
   e2e:
     name: SDK against the agent
     runs-on: ubuntu-22.04
@@ -94,7 +119,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.0-dev libayatana-appindicator3-dev librsvg2-dev
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
 
       - uses: dtolnay/rust-toolchain@stable
 

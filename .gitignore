@@ -53,3 +53,6 @@ temp/
 
 # Packed tarballs
 *.tgz
+
+# Tauri generated schemas
+agent/gen/

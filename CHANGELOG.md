@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.1 (unreleased)
+## 2.0.1
 
 ### Security
 
@@ -9,6 +9,13 @@
 - Upgraded `reqwest` 0.11 to 0.12, which removes the vulnerable `rustls 0.21`, `rustls-webpki 0.101`, `h2 0.3` and `webpki-roots 0.25` from the build.
 - The settings window now has a strict Content-Security-Policy and no network access.
 - Added protocol-level security tests: SSRF, cross-connection upload access, hostile upload IDs and file names, size limits, malformed and oversized messages, batch validation.
+
+- **Tauri 2:** the agent moved from Tauri 1 to Tauri 2. This removes the last two advisories in the dependency tree: `glib` < 0.20 (RUSTSEC-2024-0429, Linux) and `rand` 0.7 (RUSTSEC-2026-0097, build time only). The settings window can only listen to agent events; it has no other permissions.
+- CI now runs `cargo audit` and `npm audit` on every push.
+
+### Changed
+
+- Linux builds need `libwebkit2gtk-4.1-dev` and `libxdo-dev` (was `libwebkit2gtk-4.0-dev`).
 
 ### Fixed
 

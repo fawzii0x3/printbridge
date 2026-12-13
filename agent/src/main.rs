@@ -6,10 +6,9 @@
 use printbridge_agent::config::Settings;
 use printbridge_agent::server::{MessageHandler, WebSocketServer};
 use std::sync::Arc;
-use tauri::{
-    CustomMenuItem, Manager, SystemTray, SystemTrayEvent, SystemTrayMenu, SystemTrayMenuItem,
-    WindowEvent,
-};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
 fn main() {
     // Settings come first so the configured log level applies. RUST_LOG
@@ -34,24 +33,19 @@ fn main() {
         }
     };
 
-    // Create system tray menu
-    let tray_menu = create_tray_menu();
-    let system_tray = SystemTray::new().with_menu(tray_menu);
-
-    // Build Tauri application
     tauri::Builder::default()
-        .system_tray(system_tray)
-        .on_system_tray_event(handle_tray_event)
-        .on_window_event(|event| {
-            // Hide window instead of closing
-            if let WindowEvent::CloseRequested { api, .. } = event.event() {
-                let _ = event.window().hide();
+        .on_window_event(|window, event| {
+            // Closing the window only hides it; the agent keeps running in the tray.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let _ = window.hide();
                 api.prevent_close();
             }
         })
         .setup(move |app| {
+            build_tray(app)?;
+
             let settings = settings.clone();
-            let app_handle = app.handle();
+            let app_handle = app.handle().clone();
 
             // Start WebSocket server in background
             tauri::async_runtime::spawn(async move {
@@ -59,14 +53,14 @@ fn main() {
                     log::error!("WebSocket server error: {}", e);
 
                     // Notify user of error
-                    if let Some(window) = app_handle.get_window("main") {
+                    if let Some(window) = app_handle.get_webview_window("main") {
                         let _ = window.emit("server-error", e.to_string());
                     }
                 }
             });
 
             // Hide the main window by default (runs in tray)
-            if let Some(window) = app.get_window("main") {
+            if let Some(window) = app.get_webview_window("main") {
                 let _ = window.hide();
             }
 
@@ -77,59 +71,65 @@ fn main() {
         .expect("Error running PrintBridge");
 }
 
-fn create_tray_menu() -> SystemTrayMenu {
-    SystemTrayMenu::new()
-        .add_item(CustomMenuItem::new("status", "Status: Running").disabled())
-        .add_native_item(SystemTrayMenuItem::Separator)
-        .add_item(CustomMenuItem::new("settings", "Settings"))
-        .add_item(CustomMenuItem::new("logs", "View Logs"))
-        .add_native_item(SystemTrayMenuItem::Separator)
-        .add_item(CustomMenuItem::new("about", "About PrintBridge"))
-        .add_item(CustomMenuItem::new("quit", "Quit"))
-}
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    let separator = || PredefinedMenuItem::separator(app);
+    let menu = Menu::with_items(
+        app,
+        &[
+            &MenuItem::with_id(app, "status", "Status: Running", false, None::<&str>)?,
+            &separator()?,
+            &MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?,
+            &MenuItem::with_id(app, "logs", "View Logs", true, None::<&str>)?,
+            &separator()?,
+            &MenuItem::with_id(app, "about", "About PrintBridge", true, None::<&str>)?,
+            &MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?,
+        ],
+    )?;
 
-fn handle_tray_event(app: &tauri::AppHandle, event: SystemTrayEvent) {
-    match event {
-        SystemTrayEvent::LeftClick { .. } => {
-            // Show/hide main window on left click
-            if let Some(window) = app.get_window("main") {
-                if window.is_visible().unwrap_or(false) {
-                    let _ = window.hide();
-                } else {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
-            }
-        }
-        SystemTrayEvent::MenuItemClick { id, .. } => match id.as_str() {
-            "settings" => {
-                if let Some(window) = app.get_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                    let _ = window.emit("navigate", "settings");
-                }
-            }
-            "logs" => {
-                if let Some(window) = app.get_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                    let _ = window.emit("navigate", "logs");
-                }
-            }
-            "about" => {
-                if let Some(window) = app.get_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                    let _ = window.emit("navigate", "about");
-                }
-            }
+    TrayIconBuilder::with_id("main")
+        .icon_templated(tauri::image::Image::from_bytes(include_bytes!(
+            "../icons/icon.png"
+        ))?)
+        .tooltip("PrintBridge")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            tab @ ("settings" | "logs" | "about") => show_window(app, Some(tab)),
             "quit" => {
                 log::info!("User requested quit");
-                std::process::exit(0);
+                app.exit(0);
             }
             _ => {}
-        },
-        _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            // Left click toggles the window (not reported on Linux).
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                match app.get_webview_window("main") {
+                    Some(window) if window.is_visible().unwrap_or(false) => {
+                        let _ = window.hide();
+                    }
+                    _ => show_window(app, None),
+                }
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+/// Show and focus the window, optionally on one of its tabs.
+fn show_window(app: &AppHandle, tab: Option<&str>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.set_focus();
+        if let Some(tab) = tab {
+            let _ = window.emit("navigate", tab);
+        }
     }
 }
 

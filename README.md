@@ -208,7 +208,7 @@ Rendered documents: PDF, PNG, JPEG, GIF, BMP, TIFF. Raw: ESC/POS, ZPL, EPL, or a
 
 ## Development
 
-Prerequisites: Rust (stable), Node.js 22+. On Linux also `libgtk-3-dev libwebkit2gtk-4.0-dev libayatana-appindicator3-dev librsvg2-dev`.
+Prerequisites: Rust (stable), Node.js 22+. On Linux also `libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev`.
 
 ```bash
 # Agent

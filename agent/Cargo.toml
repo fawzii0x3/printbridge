@@ -1,6 +1,6 @@
 [package]
 name = "printbridge-agent"
-version = "2.0.0"
+version = "2.0.1"
 description = "PrintBridge desktop agent for local printing from web applications"
 authors = ["PrintBridge Contributors"]
 license = "MIT"
@@ -8,11 +8,11 @@ repository = "https://github.com/fawzii0x3/printbridge"
 edition = "2021"
 
 [build-dependencies]
-tauri-build = { version = "1.5", features = [] }
+tauri-build = { version = "2", features = [] }
 
 [dependencies]
 # Tauri
-tauri = { version = "1.6", features = ["shell-open", "system-tray", "notification-all"] }
+tauri = { version = "2.13", features = ["tray-icon", "image-png"] }
 
 # Async runtime
 tokio = { version = "1.36", features = ["full"] }
