@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.1
+
+Agent release: signed and notarized macOS installer. The SDK and the wire protocol are unchanged, so the SDK stays at 2.1.0.
+
+### Changed
+
+- **macOS signing & notarization:** `PrintBridge.app` and `PrintBridge-Setup.dmg` are now signed with a Developer ID Application certificate (with hardened runtime), notarized via Apple's notary service, and stapled so macOS Gatekeeper opens PrintBridge without a malware warning.
+
 ## 2.2.0
 
 Agent release: Windows and macOS installers. The SDK and the wire protocol are unchanged, so the SDK stays at 2.1.0.

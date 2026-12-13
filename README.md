@@ -27,7 +27,7 @@ Download and open the installer from the [latest release](https://github.com/faw
 - **Windows:** [`PrintBridge-Setup.exe`](https://github.com/fawzii0x3/printbridge/releases/latest/download/PrintBridge-Setup.exe)
 - **macOS:** [`PrintBridge-Setup.dmg`](https://github.com/fawzii0x3/printbridge/releases/latest/download/PrintBridge-Setup.dmg): open it and drag PrintBridge to Applications, then open it from there.
 
-It needs no administrator rights and no terminal, and from the first run on the agent starts when you sign in. The installers are not signed with a paid certificate: on Windows choose **More info → Run anyway**, on macOS **System Settings → Privacy & Security → Open Anyway**. On Linux, run the binary from the release or build from source (see [Development](#development)).
+It needs no administrator rights and no terminal, and from the first run on the agent starts when you sign in. The macOS installer is signed and notarized; the Windows installer is not signed with a paid certificate (choose **More info → Run anyway**). On Linux, run the binary from the release or build from source (see [Development](#development)).
 
 No printer at hand, or just trying the SDK? Run the mock agent, which speaks the real protocol with fake printers:
 
