@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 2.1.0
+
+Agent release: the desktop agent drops Tauri for a plain tray icon and sheds unused dependencies. The SDK and the wire protocol are unchanged.
 
 ### Changed
 
