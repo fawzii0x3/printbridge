@@ -15,28 +15,11 @@ pub trait PrintEngine: Send + Sync {
     /// Get list of available printers
     fn get_printers(&self) -> Result<Vec<PrinterInfo>>;
 
-    /// Get the default printer name
-    fn get_default_printer(&self) -> Result<Option<String>> {
-        Ok(self
-            .get_printers()?
-            .into_iter()
-            .find(|p| p.is_default)
-            .map(|p| p.name))
-    }
-
     /// Print a rendered document (PDF, image) via the print spooler
     fn print_document(&self, path: &Path, printer: &str, options: &PrintOptions) -> Result<()>;
 
     /// Print raw data (ESC/POS, ZPL, EPL) directly to printer
     fn print_raw(&self, data: &[u8], printer: &str) -> Result<()>;
-
-    /// Check if a printer exists
-    fn printer_exists(&self, name: &str) -> Result<bool> {
-        Ok(self
-            .get_printers()?
-            .iter()
-            .any(|p| p.name.eq_ignore_ascii_case(name)))
-    }
 }
 
 /// Create the platform-specific print engine

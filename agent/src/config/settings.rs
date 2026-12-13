@@ -149,30 +149,16 @@ impl Default for PrintingSettings {
 pub struct LoggingSettings {
     #[serde(default = "default_log_level")]
     pub level: String,
-    #[serde(default = "default_max_files")]
-    pub max_files: u32,
-    #[serde(default = "default_max_size")]
-    pub max_size: String,
 }
 
 fn default_log_level() -> String {
     "info".to_string()
 }
 
-fn default_max_files() -> u32 {
-    5
-}
-
-fn default_max_size() -> String {
-    "10MB".to_string()
-}
-
 impl Default for LoggingSettings {
     fn default() -> Self {
         Self {
             level: default_log_level(),
-            max_files: default_max_files(),
-            max_size: default_max_size(),
         }
     }
 }

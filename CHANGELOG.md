@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Removed unused dependencies (`thiserror`), unused crate features (tokio `full`, futures-util defaults, uuid `serde`, Windows `Win32_Security` and `Win32_System_Com`) and dead code from the agent.
+
 ## 2.0.2
 
 Security hardening release across the agent, SDK, UI, and release workflows.

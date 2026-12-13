@@ -15,11 +15,11 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2.13", features = ["tray-icon", "image-png"] }
 
 # Async runtime
-tokio = { version = "1.36", features = ["full"] }
+tokio = { version = "1.36", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "sync", "time"] }
 
 # WebSocket
 tokio-tungstenite = "0.21"
-futures-util = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 
 # HTTP client for downloads
 reqwest = { version = "0.12", features = ["stream", "rustls-tls"], default-features = false }
@@ -33,11 +33,10 @@ log = "0.4"
 env_logger = "0.11"
 
 # Error handling
-thiserror = "1.0"
 anyhow = "1.0"
 
 # UUID for job IDs
-uuid = { version = "1.7", features = ["v4", "serde"] }
+uuid = { version = "1.7", features = ["v4"] }
 
 # File system paths
 dirs = "5.0"
@@ -53,8 +52,7 @@ base64 = "0.21"
 windows = { version = "0.54", features = [
     "Win32_Graphics_Printing",
     "Win32_Foundation",
-    "Win32_Security",
-    "Win32_System_Com",
+    # OpenPrinterW and PRINTER_DEFAULTSW are only compiled with this feature.
     "Win32_Graphics_Gdi",
 ] }
 
