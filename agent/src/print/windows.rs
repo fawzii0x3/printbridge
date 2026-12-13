@@ -339,10 +339,7 @@ impl PrintEngine for WindowsPrintEngine {
     }
 
     fn print_document(&self, path: &Path, printer: &str, options: &PrintOptions) -> Result<()> {
-        let ext = path.extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_lowercase())
-            .unwrap_or_default();
+        let ext = super::get_extension(path).unwrap_or_default();
 
         match ext.as_str() {
             "pdf" => self.print_with_sumatra(path, printer, options),
