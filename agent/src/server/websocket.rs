@@ -374,4 +374,16 @@ mod tests {
         assert_eq!(request_id_of(r#"{"type":"print"}"#), None);
         assert_eq!(request_id_of("not json"), None);
     }
+
+    #[test]
+    fn truncates_long_log_messages_on_char_boundary() {
+        let s = "a".repeat(300);
+        assert_eq!(truncate_for_log(&s, 256).len(), 256);
+        // Verify serde_json embeds raw newlines in unknown-variant errors
+        // (which is why we log with `{:?}`).
+        let err = serde_json::from_str::<ClientMessage>(r#"{"type":"bad\nforged","id":"1"}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains('\n'), "expected raw newline in serde error: {:?}", err);
+    }
 }

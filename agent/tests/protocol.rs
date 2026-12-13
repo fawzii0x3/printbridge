@@ -882,3 +882,62 @@ async fn jobs_in_a_batch_are_validated_for_security_too() {
     assert!(error["message"].as_str().unwrap().contains("jobs[1]"));
     assert!(agent.engine.printed().is_empty());
 }
+
+#[tokio::test]
+async fn untrusted_raw_extension_cannot_switch_normal_print_to_raw() {
+    let agent = agent().await;
+    let mut c = Client::connect(&agent).await;
+
+    c.upload("zpl_upload", "malicious.zpl", b"^XA^FO50,50^FDHi^FS^XZ").await;
+    c.send(json!({"type": "print", "request": {"uploadId": "zpl_upload"}})).await;
+    c.expect("jobAccepted").await;
+    let failed = c.expect("jobFailed").await;
+    assert!(failed["error"].as_str().unwrap().contains("UNSUPPORTED_FORMAT"));
+    assert!(agent.engine.printed().is_empty());
+}
+
+#[tokio::test]
+async fn refuses_to_listen_publicly_with_blank_or_short_token() {
+    for token in ["", "   ", "too-short"] {
+        let mut s = Settings::default();
+        s.server.host = "0.0.0.0".into();
+        s.server.port = 0;
+        s.security.auth_token = Some(token.into());
+        s.printing.temp_directory = Some(std::env::temp_dir().join("printbridge-test-unused"));
+        let settings = Arc::new(s);
+        let handler = Arc::new(
+            MessageHandler::with_engine(settings.clone(), Arc::new(MockPrintEngine::new())).unwrap(),
+        );
+        let server = WebSocketServer::new(settings, handler);
+        assert!(server.bind().await.is_err(), "token {:?} should be refused", token);
+    }
+}
+
+#[tokio::test]
+async fn rate_limits_repeated_failed_auth_handshakes() {
+    let agent = agent_with(MockPrintEngine::new(), |s| {
+        s.security.auth_token = Some("a-very-strong-secret-token-1234".into());
+    })
+    .await;
+    for _ in 0..20 {
+        assert_eq!(handshake(&agent, None, "?token=wrong").await, Err(401));
+    }
+    assert_eq!(handshake(&agent, None, "?token=wrong").await, Err(429));
+}
+
+#[tokio::test]
+async fn rejects_control_chars_in_batch_id_and_oversized_urls() {
+    let agent = agent().await;
+    let mut c = Client::connect(&agent).await;
+
+    let id = c
+        .send(json!({"type": "printBatch", "request": {"id": "bad\nline", "jobs": [{"url": "https://example.com/a.pdf"}]}}))
+        .await;
+    c.expect_error(&id, "INVALID_REQUEST").await;
+
+    let huge_url = format!("https://{}.local/a.pdf", "a".repeat(9000));
+    let id = c
+        .send(json!({"type": "print", "request": {"url": huge_url}}))
+        .await;
+    c.expect_error(&id, "INVALID_REQUEST").await;
+}

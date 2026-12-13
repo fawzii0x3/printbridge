@@ -38,7 +38,7 @@ npm install @fawzii0x3/printbridge
 or from a CDN (pin a specific version and add a Subresource Integrity `integrity` hash in production), which defines a global `PrintBridge` namespace:
 
 ```html
-<script src="https://unpkg.com/@fawzii0x3/printbridge@2.0.1/dist/index.global.js" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/@fawzii0x3/printbridge@2.0.2/dist/index.global.js" crossorigin="anonymous"></script>
 <script>
   const bridge = new PrintBridge.PrintBridge();
 </script>

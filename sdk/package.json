@@ -1,6 +1,6 @@
 {
   "name": "@fawzii0x3/printbridge",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "JavaScript SDK for PrintBridge: silent, batch and raw printing from web apps through a local agent",
   "type": "module",
   "main": "./dist/index.cjs",

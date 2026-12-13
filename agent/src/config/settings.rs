@@ -622,7 +622,9 @@ mod tests {
     #[test]
     fn internal_hosts_are_recognised() {
         for h in ["localhost", "LOCALHOST.", "127.0.0.1", "10.1.2.3", "192.168.0.5", "172.16.0.1",
-                  "169.254.169.254", "100.64.0.1", "0.0.0.0", "[::1]", "::1", "fd00::1", "fe80::1",
+                  "169.254.169.254", "100.64.0.1", "0.0.0.0", "192.0.0.1", "192.0.2.1",
+                  "198.18.0.1", "198.19.255.254", "198.51.100.1", "203.0.113.1", "240.0.0.1",
+                  "[::1]", "::1", "fd00::1", "fe80::1", "fec0::1", "64:ff9b:1::1", "2001:db8::1",
                   "::ffff:127.0.0.1", "::127.0.0.1", "64:ff9b::a9fe:a9fe", "64:ff9b::10.0.0.1",
                   "2002:c0a8:0001::1", "2002:7f00:1::", "printer.local", "db.internal", "app.localhost"] {
             assert!(is_internal_host(h), "{} should be internal", h);
@@ -635,6 +637,29 @@ mod tests {
         assert!(s.is_internal_host("127.0.0.1"));
         s.security.block_private_hosts = false;
         assert!(!s.is_internal_host("127.0.0.1"));
+    }
+
+    #[test]
+    fn blank_auth_token_is_ignored() {
+        let mut s = Settings::default();
+        s.security.auth_token = Some("   ".into());
+        assert_eq!(s.effective_auth_token(), None);
+        s.security.auth_token = Some("".into());
+        assert_eq!(s.effective_auth_token(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temp_dir_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        let mut s = Settings::default();
+        s.printing.temp_directory = Some(cache.clone());
+        let resolved = s.temp_dir().unwrap();
+        assert_eq!(resolved, cache);
+        let mode = std::fs::metadata(&resolved).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
     }
 
     #[test]

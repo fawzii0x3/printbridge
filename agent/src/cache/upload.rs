@@ -485,8 +485,35 @@ mod tests {
         }
         let err = m.start_upload(1, "over", "a.pdf", 4, None).await.unwrap_err();
         assert!(err.to_string().contains("waiting to be printed"));
-        // Printing one makes room again.
-        m.finish_upload(1, "u0").await.unwrap();
+        // Printing one makes room again once its bytes are released.
+        let done = m.finish_upload(1, "u0").await.unwrap();
+        m.release_bytes(done.size);
         m.start_upload(1, "over", "a.pdf", 4, None).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn raw_filename_extension_is_not_adopted() {
+        let dir = tempdir().unwrap();
+        let m = UploadManager::new(dir.path().to_path_buf(), 1024);
+        m.start_upload(1, "u1", "evil.zpl", 4, None).await.unwrap();
+        m.receive_chunk(1, "u1", 0, &b64(b"^XA^")).await.unwrap();
+        let done = m.finish_upload(1, "u1").await.unwrap();
+        assert_eq!(done.content_type, None);
+    }
+
+    #[tokio::test]
+    async fn finished_uploads_close_fd_and_respect_global_budget() {
+        let dir = tempdir().unwrap();
+        let m = UploadManager::new(dir.path().to_path_buf(), 10);
+        m.start_upload(1, "u1", "a.pdf", 4, None).await.unwrap();
+        m.receive_chunk(1, "u1", 0, &b64(b"abcd")).await.unwrap();
+        // File handle should already be closed before finish_upload.
+        assert!(m.uploads.lock().await.get(&(1, "u1".into())).unwrap().file.is_none());
+
+        // Claiming an upload keeps its bytes reserved until released.
+        let done = m.finish_upload(1, "u1").await.unwrap();
+        assert_eq!(m.reserved_bytes.load(Ordering::SeqCst), 4);
+        m.release_bytes(done.size);
+        assert_eq!(m.reserved_bytes.load(Ordering::SeqCst), 0);
     }
 }

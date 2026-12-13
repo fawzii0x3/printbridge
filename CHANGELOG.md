@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.0.2
+
+Security hardening release across the agent, SDK, UI, and release workflows.
+
+### Security
+
+- **Raw printer passthrough:** untrusted response `Content-Type` headers, `Content-Disposition` filenames, URL paths, and uploaded filenames can no longer switch a normal `print` job to raw printer passthrough (`ZPL`, `EPL`, `ESC/POS`). Raw printing now requires `printRaw` or an explicit raw `contentType` on the print request. On macOS/Linux, CUPS jobs also pass `-o document-format=<mime>` so mislabelled files cannot be auto-sniffed as raw.
+- **Downloads & redirects:** disabled `Referer` headers on redirects, followed redirects manually so caller-supplied headers (e.g. `X-API-Key`) are only sent to the original origin, rejected `Host` and hop-by-hop request headers, expanded internal IP blocking to cover additional special-use ranges (`192.0.0.0/24`, `192.0.2.0/24`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, `240.0.0.0/4`, `fec0::/10`, `64:ff9b:1::/48`, `2001:db8::/32`), and returned a generic DNS error to clients so internal hostnames cannot be enumerated.
+- **Auth & WebSocket hardening:** empty/whitespace `authToken` values are treated as unset, non-loopback binds now require an `authToken` of at least 16 characters (and warn about plaintext `ws://`), WebSocket handshakes time out after 10 seconds, failed auth attempts are rate-limited per IP (HTTP 429), and client-controlled strings in logs (`Origin`, `batchId`, parse errors) are escaped/truncated.
+- **Resource & disk limits:** finished uploads close their file descriptors immediately, per-connection and global upload/job/batch limits and a concurrency semaphore were added, global upload byte reservations persist until claimed files are deleted, URLs are capped at 8 KiB, stored job error strings are truncated to 1 KiB, and cache directories/files are created with `0700`/`0600` permissions on Unix.
+- **Windows helper lookup:** resolved `mspaint.exe`, `WMIC.exe`, and `powershell.exe` by absolute path under `%SystemRoot%\System32`, removed the `where` fallback in favour of scanning absolute `PATH` entries directly, and preferred `Program Files` SumatraPDF installations ahead of the executable directory.
+- **Supply chain & CI:** pinned all GitHub Actions in CI and release workflows to full commit SHAs and removed shared Cargo caching from release builds.
+
+### Added
+
+- **SDK:** added the `secure?: boolean` option to `PrintBridgeOptions` (`wss://` vs `ws://`), defaulting to `false` for loopback hosts and `true` for remote hosts.
+
+### Fixed
+
+- **Job eviction:** prevented the job table from evicting jobs whose task or retry loop is still running, and removed an `.expect()` panic in `run_job`.
+- **Agent UI:** updated the connection hint in `agent/ui/index.html` from `ws://localhost:9718` to `ws://127.0.0.1:9718`.
+
 ## 2.0.1
 
 The SDK is published to npm as `@fawzii0x3/printbridge@2.0.1`. Agent binaries for this version are built by the release workflow when the `v2.0.1` tag is pushed.

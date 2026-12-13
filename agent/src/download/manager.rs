@@ -618,4 +618,67 @@ mod tests {
         let url = Url::parse("http://127.0.0.1:8080/x?sig=1").unwrap();
         assert_eq!(loggable(&url), "http://127.0.0.1:8080/x");
     }
+
+    #[tokio::test]
+    async fn server_cannot_force_raw_content_type() {
+        let dir = tempdir().unwrap();
+        let m = manager(dir.path(), |_| {});
+
+        let by_header = serve(http("200 OK", &[("Content-Type", "application/x-zpl")], b"^XA^XZ")).await;
+        let d = m.download(&format!("{}/label", by_header), None, None).await.unwrap();
+        assert_eq!(d.content_type, None);
+
+        let by_name = serve(http("200 OK", &[("Content-Disposition", "attachment; filename=\"a.zpl\"")], b"^XA^XZ")).await;
+        let d = m.download(&format!("{}/label.zpl", by_name), None, None).await.unwrap();
+        assert_eq!(d.content_type, None);
+    }
+
+    #[tokio::test]
+    async fn rejects_forbidden_headers() {
+        let dir = tempdir().unwrap();
+        let base = serve(http("200 OK", &[], b"%PDF-1.4")).await;
+        let m = manager(dir.path(), |_| {});
+        let mut hdrs = HashMap::new();
+        hdrs.insert("Host".to_string(), "evil.example".to_string());
+        let err = m.download(&format!("{}/a.pdf", base), Some(&hdrs), None).await.unwrap_err();
+        assert!(err.to_string().contains("not allowed"), "{}", err);
+    }
+
+    #[tokio::test]
+    async fn cross_origin_redirect_strips_custom_headers_and_referer() {
+        let dir = tempdir().unwrap();
+        let received = Arc::new(std::sync::Mutex::new(String::new()));
+        let received_clone = received.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                *received_clone.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                let _ = socket.write_all(&http("200 OK", &[], b"%PDF-1.4")).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let hop = serve(http(
+            "302 Found",
+            &[("Location", &format!("http://{}/final.pdf", target_addr))],
+            b"",
+        ))
+        .await;
+
+        let mut hdrs = HashMap::new();
+        hdrs.insert("X-API-Key".to_string(), "top-secret-key".to_string());
+        let m = manager(dir.path(), |_| {});
+        m.download(&format!("{}/start?secret=12345", hop), Some(&hdrs), None)
+            .await
+            .unwrap();
+
+        let req_text = received.lock().unwrap().clone();
+        assert!(!req_text.contains("x-api-key"), "leaked custom header: {}", req_text);
+        assert!(!req_text.contains("top-secret-key"), "leaked secret: {}", req_text);
+        assert!(!req_text.contains("referer:"), "leaked referer: {}", req_text);
+        assert!(!req_text.contains("12345"), "leaked query token: {}", req_text);
+    }
 }

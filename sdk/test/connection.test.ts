@@ -22,8 +22,17 @@ describe('Connection', () => {
 
     const withToken = new Connection({ WebSocket: fake.Socket, host: 'example.test', port: 1234, authToken: 'a b&c' });
     void withToken.connect().catch(() => undefined);
-    expect(fake.last.url).toBe('ws://example.test:1234/?token=a%20b%26c');
+    expect(fake.last.url).toBe('wss://example.test:1234/?token=a%20b%26c');
     expect(withToken.url).not.toContain('token');
+
+    const explicitInsecure = new Connection({ WebSocket: fake.Socket, host: 'example.test', port: 1234, secure: false });
+    expect(explicitInsecure.url).toBe('ws://example.test:1234');
+
+    const explicitSecureLocal = new Connection({ WebSocket: fake.Socket, host: '127.0.0.1', port: 9718, secure: true });
+    expect(explicitSecureLocal.url).toBe('wss://127.0.0.1:9718');
+
+    const ipv6Loopback = new Connection({ WebSocket: fake.Socket, host: '::1', port: 9718 });
+    expect(ipv6Loopback.url).toBe('ws://[::1]:9718');
   });
 
   it('shares one attempt between concurrent connect() calls', async () => {
