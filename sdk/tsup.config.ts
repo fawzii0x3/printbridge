@@ -3,9 +3,9 @@ import { defineConfig } from 'tsup';
 export default defineConfig({
   entry: ['src/index.ts'],
   // esm -> dist/index.js, cjs -> dist/index.cjs,
-  // iife -> dist/index.global.js (window.PrintBridge, for <script> tags)
+  // iife -> dist/index.global.js (window.Spoolr, for <script> tags)
   format: ['esm', 'cjs', 'iife'],
-  globalName: 'PrintBridge',
+  globalName: 'Spoolr',
   dts: true,
   clean: true,
   minify: true,

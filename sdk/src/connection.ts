@@ -1,9 +1,9 @@
 import { Emitter } from './emitter';
-import { PrintBridgeError } from './errors';
+import { SpoolrError } from './errors';
 import type {
   AgentMessage,
   ClientMessage,
-  PrintBridgeOptions,
+  SpoolrOptions,
   WebSocketConstructor,
   WebSocketLike,
 } from './types';
@@ -18,7 +18,7 @@ interface ConnectionEvents {
   message: (message: AgentMessage) => void;
 }
 
-type ResolvedOptions = Required<Omit<PrintBridgeOptions, 'WebSocket'>> & {
+type ResolvedOptions = Required<Omit<SpoolrOptions, 'WebSocket'>> & {
   WebSocket?: WebSocketConstructor;
 };
 
@@ -49,7 +49,7 @@ export class Connection extends Emitter<ConnectionEvents> {
   /** Ends the current socket's life exactly once, however it ends. */
   private finishSocket: ((reason?: string) => void) | null = null;
 
-  constructor(options: PrintBridgeOptions = {}) {
+  constructor(options: SpoolrOptions = {}) {
     super();
     const host = options.host ?? '127.0.0.1';
     this.options = {
@@ -124,7 +124,7 @@ export class Connection extends Emitter<ConnectionEvents> {
   /** Send a message. Throws when not connected. */
   send(message: ClientMessage): void {
     if (!this.ws || this.ws.readyState !== OPEN) {
-      throw new PrintBridgeError('NOT_CONNECTED', 'Not connected to the PrintBridge agent');
+      throw new SpoolrError('NOT_CONNECTED', 'Not connected to the Spoolr agent');
     }
     this.ws.send(JSON.stringify(message));
   }
@@ -136,7 +136,7 @@ export class Connection extends Emitter<ConnectionEvents> {
         (globalThis as { WebSocket?: WebSocketConstructor }).WebSocket;
       if (!WS) {
         reject(
-          new PrintBridgeError(
+          new SpoolrError(
             'CONNECT_FAILED',
             'No WebSocket implementation found. Pass one with the WebSocket option.'
           )
@@ -154,7 +154,7 @@ export class Connection extends Emitter<ConnectionEvents> {
         ws = new WS(target);
       } catch (e) {
         reject(
-          new PrintBridgeError(
+          new SpoolrError(
             'CONNECT_FAILED',
             `Could not open a connection to ${this.url}: ${(e as Error).message}`
           )
@@ -168,7 +168,7 @@ export class Connection extends Emitter<ConnectionEvents> {
       // socket can never disturb a newer connection.
       let opened = false;
       let finished = false;
-      let failure: PrintBridgeError | null = null;
+      let failure: SpoolrError | null = null;
 
       const finish = (reason?: string) => {
         if (finished) return;
@@ -183,9 +183,9 @@ export class Connection extends Emitter<ConnectionEvents> {
         if (!opened) {
           reject(
             failure ??
-              new PrintBridgeError(
+              new SpoolrError(
                 'CONNECT_FAILED',
-                `Could not connect to the PrintBridge agent at ${this.url}. ` +
+                `Could not connect to the Spoolr agent at ${this.url}. ` +
                   "Check that it is running and that this page's origin is in its allowedOrigins."
               )
           );
@@ -203,9 +203,9 @@ export class Connection extends Emitter<ConnectionEvents> {
 
       const timer = setTimeout(() => {
         if (opened) return;
-        failure = new PrintBridgeError(
+        failure = new SpoolrError(
           'CONNECT_TIMEOUT',
-          `Timed out connecting to the PrintBridge agent at ${this.url}`
+          `Timed out connecting to the Spoolr agent at ${this.url}`
         );
         try {
           ws.close();
@@ -242,7 +242,7 @@ export class Connection extends Emitter<ConnectionEvents> {
         // A close event normally follows; errors on an established
         // connection are still worth surfacing.
         if (opened) {
-          this.emit('error', new PrintBridgeError('CONNECTION_ERROR', 'WebSocket error'));
+          this.emit('error', new SpoolrError('CONNECTION_ERROR', 'WebSocket error'));
         }
       };
 
@@ -266,9 +266,9 @@ export class Connection extends Emitter<ConnectionEvents> {
       this.reconnectAttempts = 0;
       this.emit(
         'error',
-        new PrintBridgeError(
+        new SpoolrError(
           'RECONNECT_FAILED',
-          `Gave up reconnecting to the PrintBridge agent after ${max} attempts`
+          `Gave up reconnecting to the Spoolr agent after ${max} attempts`
         )
       );
       return;

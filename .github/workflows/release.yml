@@ -105,7 +105,7 @@ jobs:
           Expand-Archive sumatra.zip -DestinationPath stage/binaries
           Rename-Item "stage/binaries/SumatraPDF-$env:SUMATRA_VERSION-64.exe" SumatraPDF.exe
           Copy-Item agent/binaries/SumatraPDF-NOTICE.txt stage/binaries/
-          Copy-Item agent/target/release/printbridge-agent.exe stage/
+          Copy-Item agent/target/release/spoolr-agent.exe stage/
 
       - name: Build the installer
         shell: pwsh
@@ -118,7 +118,7 @@ jobs:
           }
           $version = (Select-String -Path agent/Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
           New-Item -ItemType Directory out | Out-Null
-          & $makensis /V2 "/DVERSION=$version" "/DSOURCE=$PWD\stage" "/DOUTFILE=$PWD\out\PrintBridge-Setup.exe" agent\installer\windows.nsi
+          & $makensis /V2 "/DVERSION=$version" "/DSOURCE=$PWD\stage" "/DOUTFILE=$PWD\out\Spoolr-Setup.exe" agent\installer\windows.nsi
           if ($LASTEXITCODE) { throw 'makensis failed' }
 
       # What a user does: run the installer. Then connect as a local page would.
@@ -127,24 +127,24 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $runKey = 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Run'
-          $dir = Join-Path $env:LOCALAPPDATA 'PrintBridge'
-          $agent = Join-Path $dir 'printbridge-agent.exe'
-          Start-Process ./out/PrintBridge-Setup.exe -ArgumentList '/S' -Wait
+          $dir = Join-Path $env:LOCALAPPDATA 'Spoolr'
+          $agent = Join-Path $dir 'spoolr-agent.exe'
+          Start-Process ./out/Spoolr-Setup.exe -ArgumentList '/S' -Wait
           if (-not (Test-Path (Join-Path $dir 'binaries/SumatraPDF.exe'))) { throw 'SumatraPDF was not installed' }
           Start-Process $agent
           bun agent/scripts/smoke.mjs http://localhost
           if ($LASTEXITCODE) { throw 'The installed agent did not answer' }
-          if (-not (Get-ItemProperty $runKey).PrintBridge) { throw 'PrintBridge did not set itself to start at login' }
+          if (-not (Get-ItemProperty $runKey).Spoolr) { throw 'Spoolr did not set itself to start at login' }
           # _?= makes the uninstaller finish before returning.
           Start-Process (Join-Path $dir 'uninstall.exe') -ArgumentList '/S', "_?=$dir" -Wait
           if (Test-Path $agent) { throw 'The agent was not uninstalled' }
-          if ((Get-ItemProperty $runKey).PrintBridge) { throw 'The start-at-login entry was left behind' }
+          if ((Get-ItemProperty $runKey).Spoolr) { throw 'The start-at-login entry was left behind' }
 
       - name: Upload Windows installer
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: printbridge-windows
-          path: out/PrintBridge-Setup.exe
+          name: spoolr-windows
+          path: out/Spoolr-Setup.exe
 
   # ==========================================================================
   # Build Agent - macOS disk image
@@ -217,7 +217,7 @@ jobs:
           rm -f "$CERT_PATH"
 
       - name: Build the disk image
-        run: agent/installer/macos.sh out/PrintBridge-Setup.dmg aarch64-apple-darwin x86_64-apple-darwin
+        run: agent/installer/macos.sh out/Spoolr-Setup.dmg aarch64-apple-darwin x86_64-apple-darwin
 
       - name: Notarize and staple the disk image
         env:
@@ -238,7 +238,7 @@ jobs:
           echo "$APPLE_NOTARY_KEY_BASE64" | base64 --decode > "$KEY_PATH"
           chmod 600 "$KEY_PATH"
 
-          RESULT=$(xcrun notarytool submit out/PrintBridge-Setup.dmg \
+          RESULT=$(xcrun notarytool submit out/Spoolr-Setup.dmg \
             --key "$KEY_PATH" \
             --key-id "$APPLE_NOTARY_KEY_ID" \
             --issuer "$APPLE_NOTARY_ISSUER_ID" \
@@ -259,26 +259,26 @@ jobs:
             exit 1
           fi
 
-          xcrun stapler staple out/PrintBridge-Setup.dmg
-          xcrun stapler validate out/PrintBridge-Setup.dmg
+          xcrun stapler staple out/Spoolr-Setup.dmg
+          xcrun stapler validate out/Spoolr-Setup.dmg
           rm -f "$KEY_PATH"
           echo "APPLE_NOTARIZED=true" >> "$GITHUB_ENV"
 
       - name: Install and connect
         run: |
-          hdiutil attach out/PrintBridge-Setup.dmg -nobrowse -mountpoint "$RUNNER_TEMP/dmg"
-          cp -R "$RUNNER_TEMP/dmg/PrintBridge.app" /Applications/
+          hdiutil attach out/Spoolr-Setup.dmg -nobrowse -mountpoint "$RUNNER_TEMP/dmg"
+          cp -R "$RUNNER_TEMP/dmg/Spoolr.app" /Applications/
           hdiutil detach "$RUNNER_TEMP/dmg"
-          app=/Applications/PrintBridge.app
+          app=/Applications/Spoolr.app
           codesign --verify --deep --strict --verbose=2 "$app"
           if [ "${APPLE_NOTARIZED:-}" = "true" ]; then
             spctl --assess --type execute --verbose=4 "$app"
           fi
-          lipo "$app/Contents/MacOS/printbridge-agent" -verify_arch x86_64 arm64
-          "$app/Contents/MacOS/printbridge-agent" &
+          lipo "$app/Contents/MacOS/spoolr-agent" -verify_arch x86_64 arm64
+          "$app/Contents/MacOS/spoolr-agent" &
           agent=$!
           bun agent/scripts/smoke.mjs http://localhost
-          test -f "$HOME/Library/LaunchAgents/PrintBridge.plist"
+          test -f "$HOME/Library/LaunchAgents/Spoolr.plist"
           kill "$agent"
 
       - name: Clean up signing credentials
@@ -292,8 +292,8 @@ jobs:
       - name: Upload macOS disk image
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: printbridge-macos
-          path: out/PrintBridge-Setup.dmg
+          name: spoolr-macos
+          path: out/Spoolr-Setup.dmg
 
   # ==========================================================================
   # Build Agent - Linux
@@ -331,8 +331,8 @@ jobs:
       - name: Upload Linux artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: printbridge-linux-x64
-          path: agent/target/release/printbridge-agent
+          name: spoolr-linux-x64
+          path: agent/target/release/spoolr-agent
 
   # ==========================================================================
   # Create Release
@@ -360,17 +360,17 @@ jobs:
 
           # SDK
           cp -r artifacts/sdk-dist release/sdk
-          cd release && zip -r printbridge-sdk-${{ github.ref_name }}.zip sdk && cd ..
+          cd release && zip -r spoolr-sdk-${{ github.ref_name }}.zip sdk && cd ..
 
           # Installers keep one name in every release, so that
           # releases/latest/download/<name> always points at the newest.
-          cp artifacts/printbridge-windows/PrintBridge-Setup.exe release/
-          cp artifacts/printbridge-macos/PrintBridge-Setup.dmg release/
+          cp artifacts/spoolr-windows/Spoolr-Setup.exe release/
+          cp artifacts/spoolr-macos/Spoolr-Setup.dmg release/
 
           # Linux
-          if [ -f artifacts/printbridge-linux-x64/printbridge-agent ]; then
-            cp artifacts/printbridge-linux-x64/printbridge-agent release/PrintBridge-${{ github.ref_name }}-linux-x64
-            chmod +x release/PrintBridge-${{ github.ref_name }}-linux-x64
+          if [ -f artifacts/spoolr-linux-x64/spoolr-agent ]; then
+            cp artifacts/spoolr-linux-x64/spoolr-agent release/Spoolr-${{ github.ref_name }}-linux-x64
+            chmod +x release/Spoolr-${{ github.ref_name }}-linux-x64
           fi
 
           ls -la release/

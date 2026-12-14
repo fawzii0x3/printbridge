@@ -1,4 +1,4 @@
-import { PrintBridgeError } from './errors';
+import { SpoolrError } from './errors';
 
 /**
  * Base64-encode bytes. Works in slices: spreading a large array into
@@ -25,7 +25,7 @@ export function stringToBytes(text: string, encoding: 'binary' | 'utf8'): Uint8A
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i);
     if (code > 0xff) {
-      throw new PrintBridgeError(
+      throw new SpoolrError(
         'INVALID_ARGUMENT',
         `Raw data contains a character outside the single-byte range at index ${i}. ` +
           "Pass encoding: 'utf8' or a Uint8Array."

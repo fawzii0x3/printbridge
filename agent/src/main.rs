@@ -4,8 +4,8 @@
 )]
 
 use anyhow::Context;
-use printbridge_agent::config::Settings;
-use printbridge_agent::server::{MessageHandler, WebSocketServer};
+use spoolr_agent::config::Settings;
+use spoolr_agent::server::{MessageHandler, WebSocketServer};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tao::event::{Event, StartCause};
@@ -40,7 +40,7 @@ fn main() {
         .init();
 
     log::info!(
-        "PrintBridge Agent v{} starting...",
+        "Spoolr Agent v{} starting...",
         env!("CARGO_PKG_VERSION")
     );
 
@@ -102,7 +102,7 @@ fn main() {
                     // development builds.
                     if !cfg!(debug_assertions) {
                         if let Err(e) = start_at_login() {
-                            log::warn!("Could not set PrintBridge to start at login: {:#}", e);
+                            log::warn!("Could not set Spoolr to start at login: {:#}", e);
                         }
                     }
                 }
@@ -145,7 +145,7 @@ fn start_at_login() -> anyhow::Result<()> {
         exe = exe.canonicalize()?;
     }
     auto_launch::AutoLaunchBuilder::new()
-        .set_app_name("PrintBridge")
+        .set_app_name("Spoolr")
         .set_app_path(&exe.to_string_lossy())
         .set_windows_enable_mode(auto_launch::WindowsEnableMode::CurrentUser)
         .set_macos_launch_mode(auto_launch::MacOSLaunchMode::LaunchAgent)
@@ -171,7 +171,7 @@ impl Tray {
         let status = MenuItem::new("Starting...", false, None);
         let menu = Menu::with_items(&[
             &MenuItem::new(
-                concat!("PrintBridge v", env!("CARGO_PKG_VERSION")),
+                concat!("Spoolr v", env!("CARGO_PKG_VERSION")),
                 false,
                 None,
             ),
@@ -179,12 +179,12 @@ impl Tray {
             &PredefinedMenuItem::separator(),
             &MenuItem::with_id(OPEN_SETTINGS, "Open Settings Folder", true, None),
             &PredefinedMenuItem::separator(),
-            &MenuItem::with_id(QUIT, "Quit PrintBridge", true, None),
+            &MenuItem::with_id(QUIT, "Quit Spoolr", true, None),
         ])?;
 
         let builder = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip("PrintBridge");
+            .with_tooltip("Spoolr");
         // macOS draws a template icon in the menu bar's own colours.
         #[cfg(target_os = "macos")]
         let builder = builder.with_icon_templated(load_icon()?);
@@ -199,11 +199,11 @@ impl Tray {
         let (text, tooltip) = match state {
             ServerState::Listening(addr) => (
                 format!("Listening on {}", addr),
-                format!("PrintBridge: listening on {}", addr),
+                format!("Spoolr: listening on {}", addr),
             ),
             ServerState::Failed(error) => (
                 format!("Not running: {}", truncate(error, 80)),
-                "PrintBridge: not running".to_string(),
+                "Spoolr: not running".to_string(),
             ),
         };
         self.status.set_text(text);

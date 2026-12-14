@@ -1,7 +1,7 @@
 {
-  "name": "@fawzii0x3/printbridge",
+  "name": "@fawzii0x3/spoolr",
   "version": "2.1.0",
-  "description": "JavaScript SDK for PrintBridge: silent, batch and raw printing from web apps through a local agent",
+  "description": "JavaScript SDK for Spoolr: silent, batch and raw printing from web apps through a local agent",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
@@ -38,7 +38,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/fawzii0x3/printbridge.git",
+    "url": "git+https://github.com/fawzii0x3/spoolr.git",
     "directory": "sdk"
   },
   "keywords": [
@@ -60,9 +60,9 @@
   ],
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/fawzii0x3/printbridge/issues"
+    "url": "https://github.com/fawzii0x3/spoolr/issues"
   },
-  "homepage": "https://github.com/fawzii0x3/printbridge#readme",
+  "homepage": "https://github.com/fawzii0x3/spoolr#readme",
   "publishConfig": {
     "access": "public"
   },

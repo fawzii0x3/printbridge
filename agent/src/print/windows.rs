@@ -373,7 +373,7 @@ impl PrintEngine for WindowsPrintEngine {
             ).map_err(|e| anyhow::anyhow!("Failed to open printer {}: {}", printer, e))?;
 
             // Set up document info
-            let mut doc_name: Vec<u16> = OsStr::new("PrintBridge Raw Document")
+            let mut doc_name: Vec<u16> = OsStr::new("Spoolr Raw Document")
                 .encode_wide()
                 .chain(std::iter::once(0))
                 .collect();

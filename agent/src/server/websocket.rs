@@ -119,7 +119,7 @@ impl WebSocketServer {
                 Some(_) => {
                     log::warn!(
                         "Listening on non-loopback address {} over plaintext ws://; \
-                         put PrintBridge behind a TLS-terminating proxy (wss://) so \
+                         put Spoolr behind a TLS-terminating proxy (wss://) so \
                          tokens and documents are not sent in cleartext",
                         self.settings.server.host
                     );

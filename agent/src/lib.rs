@@ -1,6 +1,6 @@
-//! PrintBridge Agent Library
+//! Spoolr Agent Library
 //!
-//! Core functionality for the PrintBridge desktop agent.
+//! Core functionality for the Spoolr desktop agent.
 
 pub mod cache;
 pub mod config;

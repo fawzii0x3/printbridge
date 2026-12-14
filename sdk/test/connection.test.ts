@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test';
 import { Connection } from '../src/connection';
-import { PrintBridgeError } from '../src/errors';
+import { SpoolrError } from '../src/errors';
 import { fakeSocketClass, flush } from './fake-socket';
 
 describe('Connection', () => {
@@ -57,7 +57,7 @@ describe('Connection', () => {
     const connecting = connection.connect();
     fake.last.refuse();
     await expect(connecting).rejects.toMatchObject({ code: 'CONNECT_FAILED' });
-    await expect(connecting).rejects.toBeInstanceOf(PrintBridgeError);
+    await expect(connecting).rejects.toBeInstanceOf(SpoolrError);
 
     vi.advanceTimersByTime(60000);
     expect(events).toEqual([]);
@@ -122,8 +122,8 @@ describe('Connection', () => {
   it('gives up after maxReconnectAttempts and reports it', async () => {
     const fake = fakeSocketClass();
     const connection = new Connection({ WebSocket: fake.Socket, reconnectInterval: 10, maxReconnectAttempts: 2 });
-    const errors: PrintBridgeError[] = [];
-    connection.on('error', e => errors.push(e as PrintBridgeError));
+    const errors: SpoolrError[] = [];
+    connection.on('error', e => errors.push(e as SpoolrError));
 
     const connecting = connection.connect();
     fake.last.open();

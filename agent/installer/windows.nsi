@@ -1,15 +1,15 @@
-; PrintBridge installer for Windows: per user, no administrator rights.
+; Spoolr installer for Windows: per user, no administrator rights.
 ;
 ;   makensis /DVERSION=x.y.z /DSOURCE=<folder> /DOUTFILE=<installer.exe> windows.nsi
 ;
-; <folder> holds printbridge-agent.exe and binaries\ with SumatraPDF.exe and its
+; <folder> holds spoolr-agent.exe and binaries\ with SumatraPDF.exe and its
 ; notice. SOURCE and OUTFILE must be absolute.
 
 Unicode true
 !include "MUI2.nsh"
 
-!define NAME "PrintBridge"
-!define EXE "printbridge-agent.exe"
+!define NAME "Spoolr"
+!define EXE "spoolr-agent.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
 
 Name "${NAME}"
@@ -58,7 +58,7 @@ Section
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${NAME}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\${EXE}"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "PrintBridge Contributors"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "Spoolr Contributors"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1

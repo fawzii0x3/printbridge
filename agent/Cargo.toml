@@ -1,10 +1,10 @@
 [package]
-name = "printbridge-agent"
+name = "spoolr-agent"
 version = "2.2.1"
-description = "PrintBridge desktop agent for local printing from web applications"
-authors = ["PrintBridge Contributors"]
+description = "Spoolr desktop agent for local printing from web applications"
+authors = ["Spoolr Contributors"]
 license = "MIT"
-repository = "https://github.com/fawzii0x3/printbridge"
+repository = "https://github.com/fawzii0x3/spoolr"
 edition = "2021"
 
 # Embeds the icon, version information and manifest into the Windows exe.

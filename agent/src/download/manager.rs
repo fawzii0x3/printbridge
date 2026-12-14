@@ -147,7 +147,7 @@ impl DownloadManager {
                 .no_proxy();
         }
         let client = builder
-            .user_agent(concat!("PrintBridge/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Spoolr/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(300))
             // Never send Referer on redirects (document URLs can carry tokens).

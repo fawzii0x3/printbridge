@@ -1,13 +1,13 @@
 # AGENTS.md
 
-Guidance for coding agents working in the **PrintBridge** repository.
+Guidance for coding agents working in the **Spoolr** repository.
 
 ## Overview
 
-PrintBridge provides silent, batch, and raw printing for web applications through two independent packages that communicate over a local WebSocket (`ws://127.0.0.1:9718`):
+Spoolr provides silent, batch, and raw printing for web applications through two independent packages that communicate over a local WebSocket (`ws://127.0.0.1:9718`):
 
-- `agent/` — Rust desktop tray application (`printbridge-agent`) that owns local printers, downloads documents, manages chunked uploads, and submits print jobs.
-- `sdk/` — Dependency-free TypeScript/JavaScript client library (`@fawzii0x3/printbridge`) published as ESM, CJS, and a browser IIFE bundle.
+- `agent/` — Rust desktop tray application (`spoolr-agent`) that owns local printers, downloads documents, manages chunked uploads, and submits print jobs.
+- `sdk/` — Dependency-free TypeScript/JavaScript client library (`@fawzii0x3/spoolr`) published as ESM, CJS, and a browser IIFE bundle.
 - `PROTOCOL.md` — Source of truth for wire protocol revision 2.
 - `examples/basic/` — Minimal browser test page (serve repo root over localhost, e.g. `npx serve .`, and open `/examples/basic/`).
 
@@ -48,7 +48,7 @@ bun run check:package   # runs publint and attw --pack .
 
 ```bash
 cd agent && cargo build --locked --example mock_agent
-cd ../sdk && PRINTBRIDGE_MOCK_AGENT=../agent/target/debug/examples/mock_agent bun test test/e2e.test.ts
+cd ../sdk && SPOOLR_MOCK_AGENT=../agent/target/debug/examples/mock_agent bun test test/e2e.test.ts
 ```
 
 ### Dependency Audits
@@ -74,11 +74,11 @@ cd sdk && bun audit --audit-level=moderate
 
 ### SDK (`sdk/src/`)
 
-- `client.ts` — `PrintBridge`, `PrintJobHandle`, and `PrintBatchHandle` public API.
+- `client.ts` — `Spoolr`, `PrintJobHandle`, and `PrintBatchHandle` public API.
 - `connection.ts` — WebSocket lifecycle, reconnect backoff, request/response correlation, timeouts.
 - `emitter.ts` — Typed event emitter.
 - `encoding.ts` — Base64/byte encoding helpers for raw data and chunked uploads.
-- `errors.ts` — `PrintBridgeError` and `ClientErrorCode`.
+- `errors.ts` — `SpoolrError` and `ClientErrorCode`.
 - `types.ts` — Wire and public TypeScript interfaces.
 - `index.ts` — Public entrypoint; re-export all public classes and types here.
 - `test/` — Unit tests (`client.test.ts`, `connection.test.ts` with `fake-socket.ts`) and live agent tests (`e2e.test.ts`).

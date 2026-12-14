@@ -168,7 +168,7 @@ impl Settings {
     pub fn config_dir() -> Result<PathBuf> {
         let dir = dirs::config_dir()
             .ok_or_else(|| anyhow::anyhow!("Could not determine config directory"))?
-            .join("PrintBridge");
+            .join("Spoolr");
 
         if !dir.exists() {
             fs::create_dir_all(&dir)?;
@@ -196,7 +196,7 @@ impl Settings {
         } else {
             dirs::data_local_dir()
                 .ok_or_else(|| anyhow::anyhow!("Could not determine data directory"))?
-                .join("PrintBridge")
+                .join("Spoolr")
                 .join("cache")
         };
 
