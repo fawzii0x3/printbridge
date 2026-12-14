@@ -1,25 +1,32 @@
 [package]
 name = "printbridge-agent"
-version = "2.0.2"
+version = "2.2.1"
 description = "PrintBridge desktop agent for local printing from web applications"
 authors = ["PrintBridge Contributors"]
 license = "MIT"
 repository = "https://github.com/fawzii0x3/printbridge"
 edition = "2021"
 
-[build-dependencies]
-tauri-build = { version = "2", features = [] }
+# Embeds the icon, version information and manifest into the Windows exe.
+# The cfg is the build host's, which is the target for the native builds CI runs.
+[target.'cfg(windows)'.build-dependencies]
+tauri-winres = "0.3"
 
 [dependencies]
-# Tauri
-tauri = { version = "2.13", features = ["tray-icon", "image-png"] }
+# System tray
+tray-icon = "0.27"
+tao = "0.38"
+png = "0.18"
+
+# Start at login
+auto-launch = "0.6"
 
 # Async runtime
-tokio = { version = "1.36", features = ["full"] }
+tokio = { version = "1.36", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "sync", "time"] }
 
 # WebSocket
 tokio-tungstenite = "0.21"
-futures-util = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 
 # HTTP client for downloads
 reqwest = { version = "0.12", features = ["stream", "rustls-tls"], default-features = false }
@@ -33,11 +40,10 @@ log = "0.4"
 env_logger = "0.11"
 
 # Error handling
-thiserror = "1.0"
 anyhow = "1.0"
 
 # UUID for job IDs
-uuid = { version = "1.7", features = ["v4", "serde"] }
+uuid = { version = "1.7", features = ["v4"] }
 
 # File system paths
 dirs = "5.0"
@@ -53,14 +59,9 @@ base64 = "0.21"
 windows = { version = "0.54", features = [
     "Win32_Graphics_Printing",
     "Win32_Foundation",
-    "Win32_Security",
-    "Win32_System_Com",
+    # OpenPrinterW and PRINTER_DEFAULTSW are only compiled with this feature.
     "Win32_Graphics_Gdi",
 ] }
 
 [dev-dependencies]
 tempfile = "3.10"
-
-[features]
-default = ["custom-protocol"]
-custom-protocol = ["tauri/custom-protocol"]

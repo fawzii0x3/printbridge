@@ -346,11 +346,6 @@ impl DownloadManager {
         Ok(total)
     }
 
-    /// Get cache directory
-    pub fn cache_dir(&self) -> &Path {
-        &self.cache_dir
-    }
-
     /// Clean up old cached files
     pub async fn cleanup(&self, max_age_secs: u64) -> Result<u32> {
         let cutoff = std::time::SystemTime::now()
@@ -577,8 +572,6 @@ mod tests {
         let open = manager(dir.path(), |_| {});
         assert!(open.download(&format!("{}/start", hop), None, None).await.is_ok());
 
-        let hop_port = Url::parse(&hop).unwrap().port().unwrap();
-        let _ = hop_port;
         // Only "localhost" is allowed, the redirect goes to 127.0.0.1.
         let limited = manager(dir.path(), |s| s.security.allowed_url_hosts = Some(vec!["localhost".into()]));
         let via_localhost = hop.replace("127.0.0.1", "localhost");

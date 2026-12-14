@@ -1,5 +1,34 @@
 # Changelog
 
+## 2.2.1
+
+Agent release: signed and notarized macOS installer. The SDK and the wire protocol are unchanged, so the SDK stays at 2.1.0.
+
+### Changed
+
+- **macOS signing & notarization:** `PrintBridge.app` and `PrintBridge-Setup.dmg` are now signed with a Developer ID Application certificate (with hardened runtime), notarized via Apple's notary service, and stapled so macOS Gatekeeper opens PrintBridge without a malware warning.
+
+## 2.2.0
+
+Agent release: Windows and macOS installers. The SDK and the wire protocol are unchanged, so the SDK stays at 2.1.0.
+
+### Added
+
+- **Installers:** `PrintBridge-Setup.exe` (Windows, per user, no administrator rights) and `PrintBridge-Setup.dmg` (macOS, universal) replace the bare Windows and macOS binaries. The Windows one includes SumatraPDF, so PDF and image printing work as installed.
+- **Start at login:** the agent registers itself for the current user when it runs. This applies to the Linux binary too.
+- Pull requests that touch the agent build both installers, install them and connect to the installed agent.
+
+## 2.1.0
+
+Agent release: the desktop agent drops Tauri for a plain tray icon and sheds unused dependencies. The SDK and the wire protocol are unchanged.
+
+### Changed
+
+- **Agent: Tauri replaced by a plain tray icon.** The agent now uses `tray-icon` and `tao` directly instead of Tauri. The settings window is gone: it showed hard-coded values (port, connections, logs, platform), and its tray "Settings" item opened a tab that did not exist. The tray menu now shows the version, the address the agent is really listening on (or why it is not running, for example when another agent already holds the port), "Open Settings Folder" and "Quit PrintBridge". On macOS the agent no longer shows a Dock icon. Together with the dependency cleanup below, this removes 121 crates from `Cargo.lock` and the webview runtime dependency (WebView2 on Windows, WebKitGTK on Linux).
+- Linux builds no longer need `libwebkit2gtk-4.1-dev`.
+- Removed unused dependencies (`thiserror`), unused crate features (tokio `full`, futures-util defaults, uuid `serde`, Windows `Win32_Security` and `Win32_System_Com`) and dead code from the agent.
+- The Windows executable's icon, version information and Common Controls v6 manifest, which `tauri-build` used to embed, are now added by a small build script using `tauri-winres`.
+
 ## 2.0.2
 
 Security hardening release across the agent, SDK, UI, and release workflows.

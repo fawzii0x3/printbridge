@@ -20,9 +20,16 @@ Your app sends a document URL; the agent downloads and prints it. The browser ne
 
 ## Quick start
 
-### 1. Run the agent
+### 1. Install the agent
 
-Build it from source (see [Development](#development)). No printer at hand, or just trying the SDK? Run the mock agent, which speaks the real protocol with fake printers:
+Download and open the installer from the [latest release](https://github.com/fawzii0x3/printbridge/releases/latest):
+
+- **Windows:** [`PrintBridge-Setup.exe`](https://github.com/fawzii0x3/printbridge/releases/latest/download/PrintBridge-Setup.exe)
+- **macOS:** [`PrintBridge-Setup.dmg`](https://github.com/fawzii0x3/printbridge/releases/latest/download/PrintBridge-Setup.dmg): open it and drag PrintBridge to Applications, then open it from there.
+
+It needs no administrator rights and no terminal, and from the first run on the agent starts when you sign in. The macOS installer is signed and notarized; the Windows installer is not signed with a paid certificate (choose **More info → Run anyway**). On Linux, run the binary from the release or build from source (see [Development](#development)).
+
+No printer at hand, or just trying the SDK? Run the mock agent, which speaks the real protocol with fake printers:
 
 ```bash
 cd agent
@@ -38,7 +45,7 @@ npm install @fawzii0x3/printbridge
 or from a CDN (pin a specific version and add a Subresource Integrity `integrity` hash in production), which defines a global `PrintBridge` namespace:
 
 ```html
-<script src="https://unpkg.com/@fawzii0x3/printbridge@2.0.2/dist/index.global.js" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/@fawzii0x3/printbridge@2.1.0/dist/index.global.js" crossorigin="anonymous"></script>
 <script>
   const bridge = new PrintBridge.PrintBridge();
 </script>
@@ -214,14 +221,14 @@ A program on the same machine that is not a browser can connect without an `Orig
 
 | Platform | Engine | Status |
 |----------|--------|--------|
-| Windows 10/11 | SumatraPDF for PDF and images (Paint as a fallback for images, without print options), Win32 spooler for raw | Primary target. Built and unit-tested in CI. Bundle `SumatraPDF.exe` next to the agent or install it. |
+| Windows 10/11 | SumatraPDF for PDF and images (Paint as a fallback for images, without print options), Win32 spooler for raw | Primary target. Built and unit-tested in CI. The Windows installer includes SumatraPDF. |
 | macOS, Linux | CUPS (`lp`, `lpstat`) for PDF, images and raw | New in this fork, experimental. |
 
 Rendered documents: PDF, PNG, JPEG, GIF, BMP, TIFF. Raw: ESC/POS, ZPL, EPL, or any byte stream.
 
 ## Development
 
-Prerequisites: Rust (stable), Node.js 22+. On Linux also `libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev`.
+Prerequisites: Rust (stable), [Bun](https://bun.sh/). On Linux also `libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev`.
 
 ```bash
 # Agent
@@ -231,13 +238,13 @@ cargo build --release
 
 # SDK
 cd sdk
-npm install
-npm test
-npm run build
+bun install
+bun test
+bun run build
 
 # SDK against a real agent process
 cd agent && cargo build --example mock_agent
-cd ../sdk && PRINTBRIDGE_MOCK_AGENT=../agent/target/debug/examples/mock_agent npm test
+cd ../sdk && PRINTBRIDGE_MOCK_AGENT=../agent/target/debug/examples/mock_agent bun test
 ```
 
 `examples/basic` is a small test page. Serve the repository root from localhost (`npx serve .`) and open `/examples/basic/`.

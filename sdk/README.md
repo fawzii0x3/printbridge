@@ -47,7 +47,7 @@ await bridge.printRaw({
 From a `<script>` tag (pin a specific version and add an `integrity` hash in production):
 
 ```html
-<script src="https://unpkg.com/@fawzii0x3/printbridge@2.0.2/dist/index.global.js" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/@fawzii0x3/printbridge@2.1.0/dist/index.global.js" crossorigin="anonymous"></script>
 <script>
   const bridge = new PrintBridge.PrintBridge();
 </script>

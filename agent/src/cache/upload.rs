@@ -301,20 +301,6 @@ impl UploadManager {
         })
     }
 
-    /// Cancel an upload
-    pub async fn cancel_upload(&self, conn: u64, upload_id: &str) {
-        let state = self
-            .uploads
-            .lock()
-            .await
-            .remove(&(conn, upload_id.to_string()));
-        if let Some(state) = state {
-            self.release_bytes(state.total_size);
-            discard(state).await;
-            log::info!("Cancelled upload {}", upload_id);
-        }
-    }
-
     /// Drop every unfinished upload of a closed connection.
     pub async fn cancel_connection(&self, conn: u64) {
         let stale: Vec<UploadState> = {
@@ -326,14 +312,6 @@ impl UploadManager {
             self.release_bytes(state.total_size);
             discard(state).await;
         }
-    }
-
-    /// Get upload progress
-    pub async fn get_progress(&self, conn: u64, upload_id: &str) -> Option<(u64, u64)> {
-        let uploads = self.uploads.lock().await;
-        uploads
-            .get(&(conn, upload_id.to_string()))
-            .map(|s| (s.received, s.total_size))
     }
 
     /// Abort uploads that have been open longer than `max_age`.
@@ -354,10 +332,6 @@ impl UploadManager {
         }
         count
     }
-
-    pub fn cache_dir(&self) -> &Path {
-        &self.cache_dir
-    }
 }
 
 async fn discard(state: UploadState) {
@@ -374,6 +348,14 @@ mod tests {
         base64::engine::general_purpose::STANDARD.encode(bytes)
     }
 
+    /// Bytes received and expected for an open upload.
+    async fn progress(m: &UploadManager, conn: u64, upload_id: &str) -> Option<(u64, u64)> {
+        let uploads = m.uploads.lock().await;
+        uploads
+            .get(&(conn, upload_id.to_string()))
+            .map(|s| (s.received, s.total_size))
+    }
+
     fn files_in(dir: &Path) -> usize {
         std::fs::read_dir(dir).unwrap().count()
     }
@@ -384,7 +366,7 @@ mod tests {
         let m = UploadManager::new(dir.path().to_path_buf(), 1024);
         m.start_upload(1, "u1", "invoice.PDF", 10, None).await.unwrap();
         assert_eq!(m.receive_chunk(1, "u1", 0, &b64(b"%PDF-")).await.unwrap(), (5, 10));
-        assert_eq!(m.get_progress(1, "u1").await, Some((5, 10)));
+        assert_eq!(progress(&m, 1, "u1").await, Some((5, 10)));
         m.receive_chunk(1, "u1", 1, &b64(b"12345")).await.unwrap();
         let done = m.finish_upload(1, "u1").await.unwrap();
         assert_eq!(done.content_type, Some(ContentType::Pdf));
@@ -419,7 +401,7 @@ mod tests {
 
         m.start_upload(1, "u", "a.pdf", 4, None).await.unwrap();
         assert!(m.receive_chunk(1, "u", 0, &b64(b"toolong")).await.is_err());
-        assert!(m.get_progress(1, "u").await.is_none(), "overflowing upload is aborted");
+        assert!(progress(&m, 1, "u").await.is_none(), "overflowing upload is aborted");
         assert_eq!(files_in(dir.path()), 0);
     }
 
@@ -448,8 +430,8 @@ mod tests {
         m.start_upload(2, "u", "a.pdf", 4, None).await.unwrap();
 
         m.cancel_connection(1).await;
-        assert!(m.get_progress(1, "u").await.is_none());
-        assert!(m.get_progress(2, "u").await.is_some());
+        assert!(progress(&m, 1, "u").await.is_none());
+        assert!(progress(&m, 2, "u").await.is_some());
         assert_eq!(files_in(dir.path()), 1);
     }
 

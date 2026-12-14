@@ -22,7 +22,7 @@ Thank you for your interest in contributing to PrintBridge! This document provid
 1. Fork the repository
 2. Create a feature branch (`git checkout -b feature/your-feature`)
 3. Make your changes
-4. Run tests (`cargo test` for agent, `npm test` for SDK)
+4. Run tests (`cargo test` for agent, `bun test` for SDK)
 5. Commit with clear messages
 6. Push to your fork
 7. Open a Pull Request
@@ -44,10 +44,10 @@ Thank you for your interest in contributing to PrintBridge! This document provid
 ### Prerequisites
 
 - **Rust:** 1.70 or later
-- **Node.js:** 18 or later
+- **Bun:** 1.3 or later
 - **Windows:** 10/11 with Visual Studio Build Tools (for agent development)
 
-### Agent (Rust/Tauri)
+### Agent (Rust)
 
 ```bash
 cd agent
@@ -60,10 +60,10 @@ cargo run  # Run in development mode
 
 ```bash
 cd sdk
-npm install
-npm run build
-npm test
-npm run typecheck
+bun install
+bun run build
+bun test
+bun run typecheck
 ```
 
 ## Code Style
@@ -77,7 +77,7 @@ npm run typecheck
 
 ### TypeScript
 
-- Run `npm run typecheck` before committing
+- Run `bun run typecheck` before committing
 - Use TypeScript strict mode
 - Export types for public APIs
 - Write JSDoc comments for public methods
