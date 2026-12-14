@@ -18,13 +18,13 @@ export type ClientErrorCode =
   | 'UNSUPPORTED_AGENT';
 
 /** Every error the SDK throws or emits. */
-export class PrintBridgeError extends Error {
+export class SpoolrError extends Error {
   /** Machine-readable reason: a {@link ClientErrorCode} or an agent error code. */
   readonly code: string;
 
   constructor(code: string, message: string) {
     super(message);
-    this.name = 'PrintBridgeError';
+    this.name = 'SpoolrError';
     this.code = code;
     Object.setPrototypeOf(this, new.target.prototype);
   }

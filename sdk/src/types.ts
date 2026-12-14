@@ -1,5 +1,5 @@
 /**
- * PrintBridge SDK Types
+ * Spoolr SDK Types
  */
 
 // ============================================================================
@@ -19,7 +19,7 @@ export interface WebSocketLike {
 
 export type WebSocketConstructor = new (url: string) => WebSocketLike;
 
-export interface PrintBridgeOptions {
+export interface SpoolrOptions {
   /**
    * Host to connect to (default: '127.0.0.1'). The agent listens on IPv4
    * loopback only, and 'localhost' can resolve to IPv6 first.
@@ -249,7 +249,7 @@ export interface AgentStatus {
 // Events
 // ============================================================================
 
-export interface PrintBridgeEvents {
+export interface SpoolrEvents {
   connected: () => void;
   disconnected: (reason: string) => void;
   reconnecting: (attempt: number) => void;
@@ -269,7 +269,7 @@ export interface PrintBatchEvents {
   completed: (result: BatchResult) => void;
 }
 
-export type PrintBridgeEvent = keyof PrintBridgeEvents;
+export type SpoolrEvent = keyof SpoolrEvents;
 export type PrintJobEvent = keyof PrintJobEvents;
 export type PrintBatchEvent = keyof PrintBatchEvents;
 

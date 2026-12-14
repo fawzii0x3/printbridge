@@ -1,4 +1,4 @@
-//! A PrintBridge agent with a fake printer backend.
+//! A Spoolr agent with a fake printer backend.
 //!
 //! It speaks the real protocol, so you can build against the SDK without a
 //! printer, on any platform. Nothing is ever sent to a real device.
@@ -10,9 +10,9 @@
 //! Printers: "Mock Laser" (default), "Mock Label", "Mock Broken" (every job
 //! fails) and "Mock Flaky" (first attempt per document fails).
 
-use printbridge_agent::config::Settings;
-use printbridge_agent::print::MockPrintEngine;
-use printbridge_agent::server::{MessageHandler, WebSocketServer};
+use spoolr_agent::config::Settings;
+use spoolr_agent::print::MockPrintEngine;
+use spoolr_agent::server::{MessageHandler, WebSocketServer};
 use std::sync::Arc;
 
 #[tokio::main]
@@ -22,7 +22,7 @@ async fn main() -> anyhow::Result<()> {
     let mut settings = Settings::default();
     settings.security.allowed_origins = vec!["*".to_string()];
     settings.printing.temp_directory =
-        Some(std::env::temp_dir().join(format!("printbridge-mock-{}", std::process::id())));
+        Some(std::env::temp_dir().join(format!("spoolr-mock-{}", std::process::id())));
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {

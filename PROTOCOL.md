@@ -1,4 +1,4 @@
-# PrintBridge wire protocol (revision 2)
+# Spoolr wire protocol (revision 2)
 
 JSON text messages over a WebSocket at `ws://127.0.0.1:9718`. If the agent has an auth token, pass it as `?token=<url-encoded token>`.
 

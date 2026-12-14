@@ -3,17 +3,17 @@
  * example: real server and protocol, fake printers).
  *
  *   cd agent && cargo build --example mock_agent
- *   PRINTBRIDGE_MOCK_AGENT=../agent/target/debug/examples/mock_agent bun test
+ *   SPOOLR_MOCK_AGENT=../agent/target/debug/examples/mock_agent bun test
  *
- * Skipped when PRINTBRIDGE_MOCK_AGENT is not set.
+ * Skipped when SPOOLR_MOCK_AGENT is not set.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
-import { PrintBridge, PrintBridgeError } from '../src/index';
+import { Spoolr, SpoolrError } from '../src/index';
 
-const binary = process.env.PRINTBRIDGE_MOCK_AGENT;
+const binary = process.env.SPOOLR_MOCK_AGENT;
 const PDF = Buffer.from('%PDF-1.4 end-to-end test document');
 
 describe.skipIf(!binary)('SDK against a running agent', () => {
@@ -21,7 +21,7 @@ describe.skipIf(!binary)('SDK against a running agent', () => {
   let http: Server;
   let port = 0;
   let base = '';
-  let bridge: PrintBridge;
+  let bridge: Spoolr;
 
   beforeAll(async () => {
     http = createServer((req, res) => {
@@ -49,7 +49,7 @@ describe.skipIf(!binary)('SDK against a running agent', () => {
       agent.on('error', reject);
     });
 
-    bridge = new PrintBridge({ port, reconnect: false });
+    bridge = new Spoolr({ port, reconnect: false });
     await bridge.connect();
   });
 
@@ -158,13 +158,13 @@ describe.skipIf(!binary)('SDK against a running agent', () => {
 
   it('reports cancellation errors from the agent', async () => {
     const error = await bridge.cancelJob('no-such-job').catch(e => e);
-    expect(error).toBeInstanceOf(PrintBridgeError);
+    expect(error).toBeInstanceOf(SpoolrError);
     expect(error.code).toBe('JOB_NOT_FOUND');
     await expect(bridge.cancelBatch('no-such-batch')).rejects.toMatchObject({ code: 'BATCH_NOT_FOUND' });
   });
 
   it('fails pending work when the agent goes away', async () => {
-    const second = new PrintBridge({ port, reconnect: false });
+    const second = new Spoolr({ port, reconnect: false });
     await second.connect();
     const disconnected = new Promise<string>(resolve => second.on('disconnected', resolve));
     second.disconnect();
@@ -180,9 +180,9 @@ describe.skipIf(!binary)('SDK against a running agent', () => {
     const closedPort = (probe.address() as AddressInfo).port;
     await new Promise(resolve => probe.close(resolve));
 
-    const offline = new PrintBridge({ port: closedPort, reconnect: false, connectTimeout: 3000 });
+    const offline = new Spoolr({ port: closedPort, reconnect: false, connectTimeout: 3000 });
     const error = await offline.connect().catch(e => e);
-    expect(error).toBeInstanceOf(PrintBridgeError);
+    expect(error).toBeInstanceOf(SpoolrError);
     expect(['CONNECT_FAILED', 'CONNECT_TIMEOUT']).toContain(error.code);
     expect(offline.isConnected()).toBe(false);
   });

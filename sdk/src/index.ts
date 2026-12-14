@@ -1,17 +1,17 @@
 /**
- * PrintBridge SDK
+ * Spoolr SDK
  *
  * Silent, batch and raw printing for web applications, through the
- * PrintBridge agent running on the user's machine.
+ * Spoolr agent running on the user's machine.
  *
  * @example
  * ```typescript
- * import { PrintBridge } from '@fawzii0x3/printbridge';
+ * import { Spoolr } from '@fawzii0x3/spoolr';
  *
- * const bridge = new PrintBridge();
- * await bridge.connect();
+ * const spoolr = new Spoolr();
+ * await spoolr.connect();
  *
- * const job = await bridge.print({
+ * const job = await spoolr.print({
  *   url: 'https://example.com/document.pdf',
  *   printer: 'HP LaserJet',
  * });
@@ -19,12 +19,12 @@
  * ```
  */
 
-export { PrintBridge, PrintJobHandle, PrintBatchHandle } from './client';
-export { PrintBridgeError } from './errors';
+export { Spoolr, PrintJobHandle, PrintBatchHandle } from './client';
+export { SpoolrError } from './errors';
 export type { ClientErrorCode } from './errors';
 
 export type {
-  PrintBridgeOptions,
+  SpoolrOptions,
   PrintRequest,
   PrintCallOptions,
   RawPrintRequest,
@@ -41,10 +41,10 @@ export type {
   PrinterStatus,
   PrinterCapabilities,
   AgentStatus,
-  PrintBridgeEvents,
+  SpoolrEvents,
   PrintJobEvents,
   PrintBatchEvents,
-  PrintBridgeEvent,
+  SpoolrEvent,
   PrintJobEvent,
   PrintBatchEvent,
   WebSocketLike,

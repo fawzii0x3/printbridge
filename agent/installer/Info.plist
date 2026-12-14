@@ -3,13 +3,13 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key>
-  <string>com.printbridge.agent</string>
+  <string>com.spoolr.agent</string>
   <key>CFBundleName</key>
-  <string>PrintBridge</string>
+  <string>Spoolr</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleExecutable</key>
-  <string>printbridge-agent</string>
+  <string>spoolr-agent</string>
   <key>CFBundleIconFile</key>
   <string>icon</string>
   <key>CFBundleShortVersionString</key>

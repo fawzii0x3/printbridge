@@ -1,25 +1,25 @@
 ---
-name: printbridge
+name: spoolr
 description: >
-  Integrate silent, batch, and raw (ESC/POS, ZPL, EPL) printing into web and Node.js applications using the @fawzii0x3/printbridge SDK and PrintBridge local agent. Use when installing or configuring @fawzii0x3/printbridge, printing PDFs/images/Blobs/URLs, running print batches, sending raw receipt or label printer commands, handling PrintBridgeError codes, or troubleshooting local agent connections and config.json security settings.
+  Integrate silent, batch, and raw (ESC/POS, ZPL, EPL) printing into web and Node.js applications using the @fawzii0x3/spoolr SDK and Spoolr local agent. Use when installing or configuring @fawzii0x3/spoolr, printing PDFs/images/Blobs/URLs, running print batches, sending raw receipt or label printer commands, handling SpoolrError codes, or troubleshooting local agent connections and config.json security settings.
 ---
 
-# PrintBridge (`@fawzii0x3/printbridge`)
+# Spoolr (`@fawzii0x3/spoolr`)
 
-PrintBridge enables silent, batch, and raw printing from web apps (and Node.js) through a lightweight local agent over WebSocket (`ws://127.0.0.1:9718`, protocol revision 2).
+Spoolr enables silent, batch, and raw printing from web apps (and Node.js) through a lightweight local agent over WebSocket (`ws://127.0.0.1:9718`, protocol revision 2).
 
 ## Installation & Runtime Setup
 
 ```bash
-npm install @fawzii0x3/printbridge
+npm install @fawzii0x3/spoolr
 ```
 
-Or via CDN (pin a specific version and add an `integrity` hash in production; exposes a global `PrintBridge` namespace):
+Or via CDN (pin a specific version and add an `integrity` hash in production; exposes a global `Spoolr` namespace):
 
 ```html
-<script src="https://unpkg.com/@fawzii0x3/printbridge@2.0.2/dist/index.global.js" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/@fawzii0x3/spoolr@2.1.0/dist/index.global.js" crossorigin="anonymous"></script>
 <script>
-  const bridge = new PrintBridge.PrintBridge();
+  const bridge = new Spoolr.Spoolr();
 </script>
 ```
 
@@ -27,20 +27,20 @@ Or via CDN (pin a specific version and add an `integrity` hash in production; ex
 - **Node.js 18–21:** pass a `WebSocket` implementation (e.g. `ws`):
   ```ts
   import WebSocket from 'ws';
-  import { PrintBridge } from '@fawzii0x3/printbridge';
+  import { Spoolr } from '@fawzii0x3/spoolr';
 
-  const bridge = new PrintBridge({ WebSocket });
+  const bridge = new Spoolr({ WebSocket });
   ```
 - Keep the default `host: '127.0.0.1'`. Do not switch to `'localhost'`, because the agent listens on IPv4 loopback and `localhost` may resolve to IPv6 `::1`.
 
 ## Client Lifecycle & Connection
 
-Reuse a single `PrintBridge` instance across your app instead of creating one per print job.
+Reuse a single `Spoolr` instance across your app instead of creating one per print job.
 
 ```ts
-import { PrintBridge, PrintBridgeError } from '@fawzii0x3/printbridge';
+import { Spoolr, SpoolrError } from '@fawzii0x3/spoolr';
 
-const bridge = new PrintBridge({
+const bridge = new Spoolr({
   host: '127.0.0.1',         // default
   port: 9718,                // default
   secure: undefined,         // default: false for loopback, true (wss://) for remote hosts
@@ -62,7 +62,7 @@ await bridge.connect();
 
 Key connection behaviors:
 - Initial `connect()` simply rejects if the agent is unreachable; auto-reconnect only starts after a previously established connection drops.
-- When the connection drops, in-flight requests and pending `wait()` calls reject with `PrintBridgeError` (`code: 'DISCONNECTED'`), while jobs already accepted by the agent continue printing.
+- When the connection drops, in-flight requests and pending `wait()` calls reject with `SpoolrError` (`code: 'DISCONNECTED'`), while jobs already accepted by the agent continue printing.
 - Inspect state with `bridge.isConnected()` and `bridge.agentVersion`; close cleanly with `bridge.disconnect()`.
 
 ## Discovering Printers & Agent Status
@@ -178,15 +178,15 @@ Rules for `printRaw`:
 
 ## Error Handling
 
-Every error thrown or emitted by the SDK is a `PrintBridgeError` with a machine-readable `code`:
+Every error thrown or emitted by the SDK is a `SpoolrError` with a machine-readable `code`:
 
 ```ts
-import { PrintBridgeError } from '@fawzii0x3/printbridge';
+import { SpoolrError } from '@fawzii0x3/spoolr';
 
 try {
   await job.wait();
 } catch (err) {
-  if (err instanceof PrintBridgeError) {
+  if (err instanceof SpoolrError) {
     switch (err.code) {
       case 'CONNECT_FAILED':
       case 'CONNECT_TIMEOUT':
@@ -218,15 +218,15 @@ try {
 ## Agent Configuration & Troubleshooting
 
 Agent `config.json` path:
-- **Windows:** `%APPDATA%\PrintBridge\config.json`
-- **macOS:** `~/Library/Application Support/PrintBridge/config.json`
-- **Linux:** `~/.config/PrintBridge/config.json`
+- **Windows:** `%APPDATA%\Spoolr\config.json`
+- **macOS:** `~/Library/Application Support/Spoolr/config.json`
+- **Linux:** `~/.config/Spoolr/config.json`
 
 Common configuration issues:
 1. **Browser gets `CONNECT_FAILED` (HTTP 403):** Add the web app's origin to `security.allowedOrigins` (defaults to localhost only), e.g. `["http://localhost:*", "https://app.example.com"]`.
 2. **Download fails on HTTP or internal/LAN URL:** By default `security.httpsOnly` is `true` and `security.blockPrivateHosts` is `true` (blocks loopback/private/link-local IPs and ignores `HTTP(S)_PROXY`). For local dev or internal servers, adjust those settings (or use `blob` upload).
 3. **`file://` URLs fail:** The agent intentionally forbids `file://` URLs; upload local files as a `Blob` instead.
-4. **Testing without a physical printer:** Run the mock agent from the PrintBridge repo:
+4. **Testing without a physical printer:** Run the mock agent from the Spoolr repo:
    ```bash
    cd agent && cargo run --example mock_agent -- --allow-http
    ```
@@ -237,4 +237,4 @@ Common configuration issues:
 - Do not omit `printer` in `printRaw()`.
 - Do not assume `batch.wait()` throws when jobs fail — always check `result.failed`.
 - Do not pass non-Latin-1 strings to `printRaw()` without `encoding: 'utf8'` or a `Uint8Array`.
-- Do not instantiate a new `PrintBridge` per job; connect once and reuse the client.
+- Do not instantiate a new `Spoolr` per job; connect once and reuse the client.

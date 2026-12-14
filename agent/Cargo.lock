@@ -1913,32 +1913,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "printbridge-agent"
-version = "2.2.1"
-dependencies = [
- "anyhow",
- "auto-launch",
- "base64 0.21.7",
- "dirs 5.0.1",
- "env_logger",
- "futures-util",
- "jiff",
- "log",
- "png",
- "reqwest",
- "serde",
- "serde_json",
- "tao",
- "tauri-winres",
- "tempfile",
- "tokio",
- "tokio-tungstenite",
- "tray-icon",
- "uuid",
- "windows 0.54.0",
-]
-
-[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2418,6 +2392,32 @@ checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "spoolr-agent"
+version = "2.2.1"
+dependencies = [
+ "anyhow",
+ "auto-launch",
+ "base64 0.21.7",
+ "dirs 5.0.1",
+ "env_logger",
+ "futures-util",
+ "jiff",
+ "log",
+ "png",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tao",
+ "tauri-winres",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "tray-icon",
+ "uuid",
+ "windows 0.54.0",
 ]
 
 [[package]]

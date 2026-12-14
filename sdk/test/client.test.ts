@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test';
-import { PrintBridge, PrintBridgeError } from '../src/index';
+import { Spoolr, SpoolrError } from '../src/index';
 import { bytesToBase64, stringToBytes } from '../src/encoding';
 import { FakeSocket, fakeSocketClass, flush, job } from './fake-socket';
 
 async function connected(options: Record<string, unknown> = {}) {
   const fake = fakeSocketClass();
-  const bridge = new PrintBridge({ WebSocket: fake.Socket, ...options });
+  const bridge = new Spoolr({ WebSocket: fake.Socket, ...options });
   const connecting = bridge.connect();
   fake.last.open();
   await connecting;
@@ -23,7 +23,7 @@ function respond(socket: FakeSocket, type: string, reply: (message: Record<strin
   };
 }
 
-describe('PrintBridge', () => {
+describe('Spoolr', () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -36,9 +36,9 @@ describe('PrintBridge', () => {
     expect(bridge.agentVersion).toBe('2.0.0');
 
     const fake = fakeSocketClass();
-    const old = new PrintBridge({ WebSocket: fake.Socket });
-    const errors: PrintBridgeError[] = [];
-    old.on('error', e => errors.push(e as PrintBridgeError));
+    const old = new Spoolr({ WebSocket: fake.Socket });
+    const errors: SpoolrError[] = [];
+    old.on('error', e => errors.push(e as SpoolrError));
     const connecting = old.connect();
     fake.last.open();
     await connecting;
@@ -65,14 +65,14 @@ describe('PrintBridge', () => {
     const { bridge, socket } = await connected();
     respond(socket, 'print', () => ({ type: 'error', code: 'PRINTER_NOT_FOUND', message: 'Printer not found: X' }));
     const failure = bridge.print({ url: 'https://example.com/a.pdf', printer: 'X' });
-    await expect(failure).rejects.toBeInstanceOf(PrintBridgeError);
+    await expect(failure).rejects.toBeInstanceOf(SpoolrError);
     await expect(failure).rejects.toMatchObject({ code: 'PRINTER_NOT_FOUND', message: 'Printer not found: X' });
   });
 
   it('emits errors that belong to no request', async () => {
     const { bridge, socket } = await connected();
-    const errors: PrintBridgeError[] = [];
-    bridge.on('error', e => errors.push(e as PrintBridgeError));
+    const errors: SpoolrError[] = [];
+    bridge.on('error', e => errors.push(e as SpoolrError));
     socket.receive({ type: 'error', id: 'unknown', code: 'INVALID_REQUEST', message: 'bad' });
     expect(errors.map(e => e.code)).toEqual(['INVALID_REQUEST']);
   });
@@ -86,7 +86,7 @@ describe('PrintBridge', () => {
 
   it('rejects requests made while disconnected', async () => {
     const fake = fakeSocketClass();
-    const bridge = new PrintBridge({ WebSocket: fake.Socket });
+    const bridge = new Spoolr({ WebSocket: fake.Socket });
     await expect(bridge.getPrinters()).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
   });
 

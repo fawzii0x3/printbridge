@@ -1,4 +1,4 @@
-The Windows installer includes SumatraPDF 3.6.1, unmodified, which PrintBridge
+The Windows installer includes SumatraPDF 3.6.1, unmodified, which Spoolr
 runs as a separate program to print PDF and image documents.
 
 SumatraPDF is free software under the GNU General Public License version 3.

@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>PrintBridge Example</title>
+    <title>Spoolr Example</title>
     <style>
         * {
             margin: 0;
@@ -182,8 +182,8 @@
     </style>
 </head>
 <body>
-    <h1>PrintBridge Example</h1>
-    <p class="subtitle">Test the PrintBridge SDK</p>
+    <h1>Spoolr Example</h1>
+    <p class="subtitle">Test the Spoolr SDK</p>
 
     <div class="card">
         <h2>Connection Status</h2>
@@ -240,8 +240,8 @@
     -->
     <script src="../../sdk/dist/index.global.js"></script>
     <script>
-        // Get PrintBridge from the global
-        const { PrintBridge: PB } = PrintBridge;
+        // Get Spoolr from the global
+        const { Spoolr: PB } = Spoolr;
 
         let bridge = null;
 
@@ -281,7 +281,7 @@
 
         async function connect() {
             try {
-                log('Connecting to PrintBridge agent...');
+                log('Connecting to Spoolr agent...');
                 bridge = new PB();
 
                 bridge.on('connected', () => {

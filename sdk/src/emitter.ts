@@ -68,7 +68,7 @@ export class Emitter<Events extends { [K in keyof Events]: Listener }> {
     try {
       handler(...args);
     } catch (e) {
-      console.error(`PrintBridge: "${String(event)}" handler threw:`, e);
+      console.error(`Spoolr: "${String(event)}" handler threw:`, e);
     }
   }
 }

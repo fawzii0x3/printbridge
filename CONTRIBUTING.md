@@ -1,6 +1,6 @@
-# Contributing to PrintBridge
+# Contributing to Spoolr
 
-Thank you for your interest in contributing to PrintBridge! This document provides guidelines and information for contributors.
+Thank you for your interest in contributing to Spoolr! This document provides guidelines and information for contributors.
 
 ## Ways to Contribute
 

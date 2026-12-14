@@ -1,7 +1,7 @@
 import { Connection } from './connection';
 import { Emitter } from './emitter';
 import { bytesToBase64, stringToBytes } from './encoding';
-import { PrintBridgeError } from './errors';
+import { SpoolrError } from './errors';
 import type {
   AgentMessage,
   AgentStatus,
@@ -10,8 +10,8 @@ import type {
   BatchResult,
   JobStatus,
   PrintBatchEvents,
-  PrintBridgeEvents,
-  PrintBridgeOptions,
+  SpoolrEvents,
+  SpoolrOptions,
   PrintCallOptions,
   PrinterInfo,
   PrintJob,
@@ -98,7 +98,7 @@ export class PrintJobHandle extends Emitter<PrintJobEvents> {
 
   /**
    * Resolves with the job once it has printed. Rejects with a
-   * {@link PrintBridgeError} (`JOB_FAILED`, `JOB_CANCELLED` or
+   * {@link SpoolrError} (`JOB_FAILED`, `JOB_CANCELLED` or
    * `DISCONNECTED`) otherwise.
    */
   wait(): Promise<PrintJob> {
@@ -119,11 +119,11 @@ export class PrintJobHandle extends Emitter<PrintJobEvents> {
       this.outcome.resolve(job);
       this.emit('completed');
     } else if (job.status === 'failed') {
-      const error = new PrintBridgeError('JOB_FAILED', job.error || 'Print failed');
+      const error = new SpoolrError('JOB_FAILED', job.error || 'Print failed');
       this.outcome.reject(error);
       this.emit('failed', error);
     } else if (job.status === 'cancelled') {
-      this.outcome.reject(new PrintBridgeError('JOB_CANCELLED', 'Print job was cancelled'));
+      this.outcome.reject(new SpoolrError('JOB_CANCELLED', 'Print job was cancelled'));
       this.emit('cancelled');
     }
   }
@@ -210,16 +210,16 @@ interface PendingRequest {
 type WireRequest = Record<string, unknown>;
 
 /**
- * PrintBridge client
+ * Spoolr client
  */
-export class PrintBridge extends Emitter<PrintBridgeEvents> {
+export class Spoolr extends Emitter<SpoolrEvents> {
   private connection: Connection;
   private pending = new Map<string, PendingRequest>();
   private jobs = new Map<string, PrintJobHandle>();
   private batches = new Map<string, PrintBatchHandle>();
   private _agentVersion: string | null = null;
 
-  constructor(options: PrintBridgeOptions = {}) {
+  constructor(options: SpoolrOptions = {}) {
     super();
     this.connection = new Connection(options);
 
@@ -230,14 +230,14 @@ export class PrintBridge extends Emitter<PrintBridgeEvents> {
     this.connection.on('disconnected', reason => {
       this._agentVersion = null;
       this.failEverything(
-        new PrintBridgeError('DISCONNECTED', `Connection to the PrintBridge agent was lost: ${reason}`)
+        new SpoolrError('DISCONNECTED', `Connection to the Spoolr agent was lost: ${reason}`)
       );
       this.emit('disconnected', reason);
     });
   }
 
   /**
-   * Connect to the PrintBridge agent
+   * Connect to the Spoolr agent
    */
   connect(): Promise<void> {
     return this.connection.connect();
@@ -295,10 +295,10 @@ export class PrintBridge extends Emitter<PrintBridgeEvents> {
   async printRaw(request: RawPrintRequest): Promise<PrintJobHandle> {
     const hasData = request.data !== undefined && request.data !== null;
     if (hasData === Boolean(request.url)) {
-      throw new PrintBridgeError('INVALID_ARGUMENT', 'printRaw needs exactly one of data or url');
+      throw new SpoolrError('INVALID_ARGUMENT', 'printRaw needs exactly one of data or url');
     }
     if (!request.printer) {
-      throw new PrintBridgeError('INVALID_ARGUMENT', 'printRaw needs a printer');
+      throw new SpoolrError('INVALID_ARGUMENT', 'printRaw needs a printer');
     }
 
     let data: string | undefined;
@@ -308,7 +308,7 @@ export class PrintBridge extends Emitter<PrintBridgeEvents> {
           ? stringToBytes(request.data, request.encoding ?? 'binary')
           : (request.data as Uint8Array);
       if (bytes.length === 0) {
-        throw new PrintBridgeError('INVALID_ARGUMENT', 'Raw data is empty');
+        throw new SpoolrError('INVALID_ARGUMENT', 'Raw data is empty');
       }
       data = bytesToBase64(bytes);
     }
@@ -335,7 +335,7 @@ export class PrintBridge extends Emitter<PrintBridgeEvents> {
     options: BatchOptions = {}
   ): Promise<PrintBatchHandle> {
     if (!Array.isArray(requests) || requests.length === 0) {
-      throw new PrintBridgeError('INVALID_ARGUMENT', 'printBatch needs at least one document');
+      throw new SpoolrError('INVALID_ARGUMENT', 'printBatch needs at least one document');
     }
 
     const jobs: WireRequest[] = [];
@@ -390,11 +390,11 @@ export class PrintBridge extends Emitter<PrintBridgeEvents> {
   /** Validate a request and turn it into its wire form, uploading a blob. */
   private async toWireRequest(request: PrintRequest, callOptions: PrintCallOptions): Promise<WireRequest> {
     if (!request || Boolean(request.url) === Boolean(request.blob)) {
-      throw new PrintBridgeError('INVALID_ARGUMENT', 'A print request needs exactly one of url or blob');
+      throw new SpoolrError('INVALID_ARGUMENT', 'A print request needs exactly one of url or blob');
     }
     const copies = request.options?.copies;
     if (copies !== undefined && (!Number.isInteger(copies) || copies < 1 || copies > 999)) {
-      throw new PrintBridgeError('INVALID_ARGUMENT', 'copies must be a whole number between 1 and 999');
+      throw new SpoolrError('INVALID_ARGUMENT', 'copies must be a whole number between 1 and 999');
     }
 
     const common = {
@@ -430,9 +430,9 @@ export class PrintBridge extends Emitter<PrintBridgeEvents> {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(
-          new PrintBridgeError(
+          new SpoolrError(
             'TIMEOUT',
-            `The PrintBridge agent did not answer "${message.type}" within ${timeout} ms`
+            `The Spoolr agent did not answer "${message.type}" within ${timeout} ms`
           )
         );
       }, timeout);
@@ -476,9 +476,9 @@ export class PrintBridge extends Emitter<PrintBridgeEvents> {
         if (protocol < MIN_PROTOCOL) {
           this.emit(
             'error',
-            new PrintBridgeError(
+            new SpoolrError(
               'UNSUPPORTED_AGENT',
-              `PrintBridge agent ${this._agentVersion ?? '(unknown version)'} is too old for this SDK: ` +
+              `Spoolr agent ${this._agentVersion ?? '(unknown version)'} is too old for this SDK: ` +
                 'it does not report job or batch progress. Please update the agent.'
             )
           );
@@ -529,7 +529,7 @@ export class PrintBridge extends Emitter<PrintBridgeEvents> {
       case 'error': {
         const code = typeof message.code === 'string' ? message.code : 'INTERNAL_ERROR';
         const text = typeof message.message === 'string' ? message.message : 'Unknown error';
-        const error = new PrintBridgeError(code, text);
+        const error = new SpoolrError(code, text);
         if (!this.settle(message.id, message, error)) {
           this.emit('error', error);
         }
@@ -544,7 +544,7 @@ export class PrintBridge extends Emitter<PrintBridgeEvents> {
   }
 
   /** The connection is gone: nothing that was in flight can complete. */
-  private failEverything(error: PrintBridgeError): void {
+  private failEverything(error: SpoolrError): void {
     const pending = Array.from(this.pending.values());
     this.pending.clear();
     for (const request of pending) {
@@ -561,7 +561,7 @@ export class PrintBridge extends Emitter<PrintBridgeEvents> {
 
   private async uploadBlob(blob: Blob, callOptions: PrintCallOptions): Promise<string> {
     if (blob.size === 0) {
-      throw new PrintBridgeError('INVALID_ARGUMENT', 'The blob to print is empty');
+      throw new SpoolrError('INVALID_ARGUMENT', 'The blob to print is empty');
     }
     const uploadId = uniqueId('upload');
     const knownTypes = ['application/pdf', 'image/png', 'image/jpeg', 'image/gif', 'image/bmp', 'image/tiff'];

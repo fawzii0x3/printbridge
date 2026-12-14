@@ -27,8 +27,8 @@ fn windows_resources() {
     println!("cargo:rerun-if-changed=icons/icon.ico");
     let mut res = tauri_winres::WindowsResource::new();
     res.set_icon("icons/icon.ico")
-        .set("ProductName", "PrintBridge")
-        .set("FileDescription", "PrintBridge Agent")
+        .set("ProductName", "Spoolr")
+        .set("FileDescription", "Spoolr Agent")
         .set_manifest(MANIFEST);
     if let Err(e) = res.compile() {
         panic!("failed to embed Windows resources: {}", e);

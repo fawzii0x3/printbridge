@@ -3,12 +3,12 @@
 
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
-use printbridge_agent::config::Settings;
-use printbridge_agent::print::{
+use spoolr_agent::config::Settings;
+use spoolr_agent::print::{
     MockPrintEngine, MOCK_BROKEN_PRINTER, MOCK_DEFAULT_PRINTER, MOCK_FLAKY_PRINTER,
     MOCK_LABEL_PRINTER,
 };
-use printbridge_agent::server::{MessageHandler, WebSocketServer};
+use spoolr_agent::server::{MessageHandler, WebSocketServer};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -645,7 +645,7 @@ async fn refuses_to_listen_publicly_without_a_token() {
         let mut s = Settings::default();
         s.server.host = "0.0.0.0".into();
         s.server.port = 0;
-        s.printing.temp_directory = Some(std::env::temp_dir().join("printbridge-test-unused"));
+        s.printing.temp_directory = Some(std::env::temp_dir().join("spoolr-test-unused"));
         Arc::new(s)
     };
     let handler = Arc::new(
@@ -903,7 +903,7 @@ async fn refuses_to_listen_publicly_with_blank_or_short_token() {
         s.server.host = "0.0.0.0".into();
         s.server.port = 0;
         s.security.auth_token = Some(token.into());
-        s.printing.temp_directory = Some(std::env::temp_dir().join("printbridge-test-unused"));
+        s.printing.temp_directory = Some(std::env::temp_dir().join("spoolr-test-unused"));
         let settings = Arc::new(s);
         let handler = Arc::new(
             MessageHandler::with_engine(settings.clone(), Arc::new(MockPrintEngine::new())).unwrap(),

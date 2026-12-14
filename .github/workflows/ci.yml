@@ -154,7 +154,7 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: sdk
         env:
-          PRINTBRIDGE_MOCK_AGENT: ${{ github.workspace }}/agent/target/debug/examples/mock_agent
+          SPOOLR_MOCK_AGENT: ${{ github.workspace }}/agent/target/debug/examples/mock_agent
         run: bun test test/e2e.test.ts --timeout 15000
 
   audit:
